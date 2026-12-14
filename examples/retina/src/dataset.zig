@@ -31,11 +31,15 @@ pub fn createRetinaDataset(allocator: std.mem.Allocator) ![]*VisualObject {
 test "Create Retina DataSet" {
     const allocator = std.testing.allocator;
     const dataset = try createRetinaDataset(allocator);
-    defer std.mem.free(allocator, dataset);
+    defer {
+        for (dataset) |vo| {
+            vo.deinit(allocator);
+        }
+        allocator.free(dataset);
+    }
 
-    try std.testing.expect(dataset.len == 16);
+    try std.testing.expectEqual(@as(usize, 16), dataset.len);
     for (dataset) |vo| {
-        defer vo.deinit();
-        try std.testing.expect(vo.data.len == 4);
+        try std.testing.expectEqual(@as(usize, 4), vo.data.len);
     }
 }

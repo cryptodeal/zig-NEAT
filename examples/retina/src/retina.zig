@@ -235,7 +235,7 @@ fn evalPredictions(allocator: std.mem.Allocator, predictions: []f64, left_obj: *
     }
 
     // Find loss as a Euclidean distance between outputs and ground truth
-    const loss = (norm_predictions[0] - targets[0]) * (norm_predictions[0] * targets[0]) + (norm_predictions[1] - targets[1]) * (norm_predictions[1] - targets[1]);
+    const loss = (norm_predictions[0] - targets[0]) * (norm_predictions[0] - targets[0]) + (norm_predictions[1] - targets[1]) * (norm_predictions[1] - targets[1]);
     const flag: []const u8 = if (loss != 0) "-" else "match";
     std.log.info("[{d:.2}, {d:.2}] -> [{d:.2}, {d:.2}] '{s}'", .{ targets[0], targets[1], norm_predictions[0], norm_predictions[1], flag });
     // logger.debug("[{d:.2}, {d:.2}] -> [{d:.2}, {d:.2}] '{s}'", .{ targets[0], targets[1], norm_predictions[0], norm_predictions[1], flag }, @src());

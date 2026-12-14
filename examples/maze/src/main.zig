@@ -107,5 +107,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 test {
-    std.testing.refAllDecls(@This());
+    _ = @import("common.zig");
+    _ = @import("environment.zig");
+    _ = @import("maze_data_store.zig");
 }

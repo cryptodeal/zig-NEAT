@@ -1,19 +1,7 @@
-const builtin = @import("builtin");
 const std = @import("std");
 
-fn customLog(
-    comptime level: std.log.Level,
-    comptime scope: @TypeOf(.EnumLiteral),
-    comptime format: []const u8,
-    args: anytype,
-) void {
-    // logging to `stderr` from tests causes test to not exit cleanly regardless of test outcome
-    if (builtin.is_test) return;
-    std.log.defaultLog(level, scope, "[" ++ level.asText() ++ "] " ++ format ++ "\n", args) catch {};
-}
-
 pub const std_options: std.Options = .{
-    .logFn = customLog,
+    .logFn = @import("log.zig").customLog,
 };
 
 const options = @import("opts.zig");
@@ -56,8 +44,8 @@ pub const HyperNEATContext = options.HyperNEATContext;
 /// The ES-HyperNEAT algorithm execution options.
 pub const ESHyperNEATContext = options.ESHyperNEATContext;
 
-/// Wraps `std.log` to provide granulated control of logging outputs.
-pub const NeatLogger = @import("log.zig");
+// /// Wraps `std.log` to provide granulated control of logging outputs.
+// pub const NeatLogger = @import("log.zig");
 
 /// Grouped parameters shared by varying structures during genetic evolution.
 pub const Trait = trait.Trait;

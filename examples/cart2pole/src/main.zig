@@ -84,7 +84,11 @@ const CartPole = struct {
         self.resetState();
 
         // max depth of the network to be activated
-        const net_depth = try net.maxActivationDepthCapped(0);
+        const net_depth = net.maxActivationDepthCapped(0) catch |err| {
+            std.log.warn("Failed to estimate activation depth of the network, skipping evaluation: {}", .{err});
+            return 0;
+        };
+
         if (net_depth == 0) {
             // disconnected - assign minimal fitness to not completely exclude organism from evolution
             // returning only fitness of 1 step
@@ -112,7 +116,7 @@ const CartPole = struct {
                 net.loadSensors(input);
 
                 // activate the network based on the input
-                const res = try net.forwardSteps(allocator, net_depth);
+                const res = try net.activateSteps(allocator, net_depth);
                 if (!res) {
                     // If it loops, exit returning only fitness of 1 step
                     std.log.err("Failed to activate Network!", .{});
@@ -146,7 +150,7 @@ const CartPole = struct {
 
                 net.loadSensors(input);
                 // activate the network based on the input
-                const res = try net.forwardSteps(allocator, net_depth);
+                const res = try net.activateSteps(allocator, net_depth);
                 if (!res) {
                     // If it loops, exit returning only fitness of 1 step
                     return 0.0001;
@@ -337,6 +341,7 @@ const Cart2PoleGenerationEvaluator = struct {
 
     pub fn generationEvaluate(self: *Cart2PoleGenerationEvaluator, allocator: std.mem.Allocator, _: std.Io, _: std.Random, opts: *Options, pop: *Population, epoch: *Generation) !void {
         var cart_pole = try CartPole.init(allocator, self.data.markov);
+        defer cart_pole.deinit(allocator);
 
         for (pop.organisms.items) |org| {
             const winner = try self.orgEval(allocator, org, cart_pole);
@@ -417,33 +422,27 @@ const Cart2PoleGenerationEvaluator = struct {
 
                 const state_vals = [_]f64{ 0.05, 0.25, 0.5, 0.75, 0.95 };
                 var generalization_score: usize = 0;
-                var s0c: usize = 0;
-                var s1c: usize = 0;
-                var s2c: usize = 0;
-                var s3c: usize = 0;
-                while (s0c < 5) : (s0c += 1) {
-                    while (s1c < 5) : (s1c += 1) {
-                        while (s1c < 5) : (s1c += 1) {
-                            while (s2c < 5) : (s2c += 1) {
-                                while (s3c < 5) : (s3c += 1) {
-                                    cart_pole.state[0] = state_vals[s0c] * 4.32 - 2.16;
-                                    cart_pole.state[1] = state_vals[s1c] * 2.70 - 1.35;
-                                    cart_pole.state[2] = state_vals[s2c] * 0.12566304 - 0.06283152; // 0.06283152 = 3.6 degrees
-                                    cart_pole.state[3] = state_vals[s3c] * 0.30019504 - 0.15009752; // 0.15009752 = 8.6 degrees
-                                    // The short pole angle and its angular velocity are set to zero.
-                                    cart_pole.state[4] = 0;
-                                    cart_pole.state[5] = 0;
+                for (0..state_vals.len) |s0c| {
+                    for (0..state_vals.len) |s1c| {
+                        for (0..state_vals.len) |s2c| {
+                            for (0..state_vals.len) |s3c| {
+                                cart_pole.state[0] = state_vals[s0c] * 4.32 - 2.16;
+                                cart_pole.state[1] = state_vals[s1c] * 2.70 - 1.35;
+                                cart_pole.state[2] = state_vals[s2c] * 0.12566304 - 0.06283152; // 0.06283152 = 3.6 degrees
+                                cart_pole.state[3] = state_vals[s3c] * 0.30019504 - 0.15009752; // 0.15009752 = 8.6 degrees
+                                // The short pole angle and its angular velocity are set to zero.
+                                cart_pole.state[4] = 0;
+                                cart_pole.state[5] = 0;
 
-                                    // The champion needs to be flushed here because it may have
-                                    // leftover activation from its last test run that could affect
-                                    // its recurrent memory
-                                    _ = try champion.?.phenotype.?.flush();
-                                    const generalized = try self.orgEval(allocator, champion.?, cart_pole);
-                                    if (generalized) {
-                                        generalization_score += 1;
-                                        std.log.info("x: {d}, xv: {d}, t1: {d}, t2: {d}, angle: {d}", .{ cart_pole.state[0], cart_pole.state[1], cart_pole.state[2], cart_pole.state[4], thirty_six_degress });
-                                        // logger.debug("x: {d}, xv: {d}, t1: {d}, t2: {d}, angle: {d}", .{ cart_pole.state[0], cart_pole.state[1], cart_pole.state[2], cart_pole.state[4], thirty_six_degress }, @src());
-                                    }
+                                // The champion needs to be flushed here because it may have
+                                // leftover activation from its last test run that could affect
+                                // its recurrent memory
+                                _ = try champion.?.phenotype.?.flush();
+                                const generalized = try self.orgEval(allocator, champion.?, cart_pole);
+                                if (generalized) {
+                                    generalization_score += 1;
+                                    std.log.info("x: {d}, xv: {d}, t1: {d}, t2: {d}, angle: {d}", .{ cart_pole.state[0], cart_pole.state[1], cart_pole.state[2], cart_pole.state[4], thirty_six_degress });
+                                    // logger.debug("x: {d}, xv: {d}, t1: {d}, t2: {d}, angle: {d}", .{ cart_pole.state[0], cart_pole.state[1], cart_pole.state[2], cart_pole.state[4], thirty_six_degress }, @src());
                                 }
                             }
                         }
@@ -463,11 +462,16 @@ const Cart2PoleGenerationEvaluator = struct {
                     epoch.winner_evals = opts.pop_size * epoch.id + @as(usize, @intCast(champion.?.genotype.id));
                     epoch.champion = champion.?;
                 } else {
-                    std.log.info("The non-Markov champion missed the 100'000 run test", .{});
+                    std.log.info("The non-Markov champion unable to generalize", .{});
                     // logger.info("The non-Markov champion missed the 100'000 run test", .{}, @src());
                     champion.?.fitness = champion_fitness; // Restore champ's fitness
                     champion.?.is_winner = false;
                 }
+            } else {
+                std.log.info("The non-Markov champion missed the 100'000 run test", .{});
+                // logger.info("The non-Markov champion missed the 100'000 run test", .{}, @src());
+                champion.?.fitness = champion_fitness; // Restore champ's fitness
+                champion.?.is_winner = false;
             }
         }
 
@@ -525,11 +529,11 @@ const Cart2PoleGenerationEvaluator = struct {
 };
 
 pub fn main(init: std.process.Init) !void {
-    // var gpa = std.heap.DebugAllocator(.{}){};
-    // defer std.debug.assert(gpa.deinit() == .ok);
-    // const allocator = gpa.allocator();
+    var gpa = std.heap.DebugAllocator(.{}){};
+    defer std.debug.assert(gpa.deinit() == .ok);
+    const allocator = gpa.allocator();
 
-    const allocator = std.heap.smp_allocator;
+    // const allocator = std.heap.smp_allocator;
     var opts: *Options = try Options.readOptions(allocator, init.io, "data/pole2_markov.neat");
     defer opts.deinit(allocator);
 

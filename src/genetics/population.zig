@@ -137,6 +137,15 @@ pub const Population = struct {
         return self.innovations.items;
     }
 
+    /// Returns a copy of the current Innovations, taken under the Population's mutex.
+    /// Safe to call while other workers append via `storeInnovation`. Caller owns the returned slice
+    /// (but not the Innovations themselves, which stay owned by the Population).
+    pub fn innovationsCopy(self: *Population, allocator: std.mem.Allocator, io: std.Io) ![]*Innovation {
+        try self.mutex.lock(io);
+        defer self.mutex.unlock(io);
+        return allocator.dupe(*Innovation, self.innovations.items);
+    }
+
     /// Creates a population from Genome g. The new Population will have the same topology as g
     /// with link weights slightly perturbed from g's.
     pub fn spawn(self: *Population, allocator: std.mem.Allocator, rand: std.Random, g: *Genome, opts: *Options) !void {
@@ -398,12 +407,11 @@ pub const Population = struct {
                         stolen_babies = 0;
                     }
                 }
-
-                if (stolen_babies <= 0) {
-                    break;
-                }
-                block_idx += 1;
             }
+            if (stolen_babies <= 0) {
+                break;
+            }
+            block_idx += 1;
         }
         // If any stolen babies aren't taken, give them to species #1's champ
         if (stolen_babies > 0) {
@@ -530,4 +538,42 @@ test "Population init" {
     const next_gene_innov_num = try gen.getNextGeneInnovNum();
     try std.testing.expectEqual(next_gene_innov_num - 1, pop.next_innov_number.load(.unordered));
     try std.testing.expectEqual(@as(usize, 1), pop.species.items.len);
+}
+
+// Regression test for audit bug #1: `block_idx` must advance for every eligible species,
+// so the top three species receive 1/5, 1/5 and 1/10 of the stolen babies (goNEAT behaviour).
+test "Population giveBabiesToTheBest distributes stolen blocks (regression #1)" {
+    const allocator = std.testing.allocator;
+    const buildTestSpeciesWithOrganisms = @import("species.zig").buildTestSpeciesWithOrganisms;
+    var prng = std.Random.DefaultPrng.init(42);
+    const rand = prng.random();
+
+    var sorted: [5]*Species = undefined;
+    var built: usize = 0;
+    defer for (sorted[0..built]) |sp| sp.deinit(allocator);
+    while (built < sorted.len) : (built += 1) {
+        sorted[built] = try buildTestSpeciesWithOrganisms(allocator, built + 1);
+        sorted[built].age = 1;
+        sorted[built].age_of_last_improvement = 1;
+        sorted[built].expected_offspring = 5;
+    }
+    // the worst species is old and large enough to give up all stolen babies
+    sorted[4].age = 10;
+    sorted[4].age_of_last_improvement = 10;
+    sorted[4].expected_offspring = 30;
+
+    var total_before: i64 = 0;
+    for (sorted) |sp| total_before += sp.expected_offspring;
+
+    var options = Options{ .babies_stolen = 20, .dropoff_age = 15 };
+    try Population.giveBabiesToTheBest(rand, &sorted, &options);
+
+    // blocks are 20/5 = 4, 20/5 = 4, 20/10 = 2
+    try std.testing.expect(sorted[0].organisms.items[0].super_champ_offspring >= 4);
+    try std.testing.expectEqual(@as(usize, 4), sorted[1].organisms.items[0].super_champ_offspring);
+    try std.testing.expectEqual(@as(usize, 2), sorted[2].organisms.items[0].super_champ_offspring);
+
+    var total_after: i64 = 0;
+    for (sorted) |sp| total_after += sp.expected_offspring;
+    try std.testing.expectEqual(total_before, total_after);
 }

@@ -54,34 +54,6 @@ pub const NodeActivationType = enum(usize) {
     /// The minimal module activation function; finds minimal value among inputs and return it.
     min_module,
 
-    //  pub const ActivationNameTable = [@typeInfo(NodeActivationType).Enum.fields.len][]const u8{
-    //     // sigmoid activation functions
-    //     "SigmoidPlainActivation",
-    //     "SigmoidReducedActivation",
-    //     "SigmoidBipolarActivation",
-    //     "SigmoidSteepenedActivation",
-    //     "SigmoidApproximationActivation",
-    //     "SigmoidSteepenedApproximationActivation",
-    //     "SigmoidInverseAbsoluteActivation",
-    //     "SigmoidLeftShiftedActivation",
-    //     "SigmoidLeftShiftedSteepenedActivation",
-    //     "SigmoidRightShiftedSteepenedActivation",
-    //     // other activation functions
-    //     "TanhActivation",
-    //     "GaussianBipolarActivation",
-    //     "LinearActivation",
-    //     "LinearAbsActivation",
-    //     "LinearClippedActivation",
-    //     "NullActivation",
-    //     "SignActivation",
-    //     "SineActivation",
-    //     "StepActivation",
-    //     // modular activation functions
-    //     "MultiplyModuleActivation",
-    //     "MaxModuleActivation",
-    //     "MinModuleActivation",
-    // };
-
     /// Used to calculate activation value for give input and auxiliary parameters using
     /// the activation function with specified type. Will return error if an unsupported
     /// activation type is requested.
@@ -127,52 +99,49 @@ pub const NodeActivationType = enum(usize) {
     }
 
     /// Parse node activation type name and returns the corresponding activation type.
-    pub fn activationTypeByName(name: []const u8) NodeActivationType {
-        return std.meta.stringToEnum(NodeActivationType, name).?;
+    pub fn activationTypeByName(name: []const u8) !NodeActivationType {
+        return std.meta.stringToEnum(NodeActivationType, name) orelse {
+            std.log.debug("unsupported activation type name: {s}", .{name});
+            return error.UnsupportedActivationType;
+        };
     }
 };
 
 /// The plain sigmoid activation function.
-fn plainSigmoid(input: f64, aux_params: ?[]f64) f64 {
-    _ = aux_params;
+fn plainSigmoid(input: f64, _: ?[]f64) f64 {
     return 1.0 / (1.0 + @exp(-input));
 }
 
 /// The plain reduced sigmoid activation function
-fn reducedSigmoid(input: f64, aux_params: ?[]f64) f64 {
-    _ = aux_params;
+fn reducedSigmoid(input: f64, _: ?[]f64) f64 {
     return 1.0 / (1.0 + @exp(-0.5 * input));
 }
 
 /// steepened sigmoid
-fn steepenedSigmoid(input: f64, aux_params: ?[]f64) f64 {
-    _ = aux_params;
+fn steepenedSigmoid(input: f64, _: ?[]f64) f64 {
     return 1.0 / (1.0 + @exp(-4.924273 * input));
 }
 
 /// bipolar sigmoid
-fn bipolarSigmoid(input: f64, aux_params: ?[]f64) f64 {
-    _ = aux_params;
+fn bipolarSigmoid(input: f64, _: ?[]f64) f64 {
     return (2.0 / (1.0 + @exp(-4.924273 * input))) - 1.0;
 }
 
 /// approximation sigmoid w squashing range [-4.0; 4.0]
-fn approximationSigmoid(input: f64, aux_params: ?[]f64) f64 {
-    _ = aux_params;
+fn approximationSigmoid(input: f64, _: ?[]f64) f64 {
     if (input < -4.0) {
-        return 0.0;
-    } else if (input < 0.0) {
-        return (input + 4.0) * (input + 4.0) * (1 / 32);
-    } else if (input < 4.0) {
-        return 1.0 - (input - 4.0) * (input - 4.0) * (1 / 32);
+        return 0;
+    } else if (input < 0) {
+        return (input + 4) * (input + 4) * (1.0 / 32.0);
+    } else if (input < 4) {
+        return 1 - (input - 4) * (input - 4) * (1.0 / 32.0);
     } else {
-        return 1.0;
+        return 1;
     }
 }
 
 /// approximation steepened sigmoid w squashing range [-1.0; 1.0]
-fn approximationSteepenedSigmoid(input: f64, aux_params: ?[]f64) f64 {
-    _ = aux_params;
+fn approximationSteepenedSigmoid(input: f64, _: ?[]f64) f64 {
     if (input < -1.0) {
         return 0.0;
     } else if (input < 0.0) {
@@ -185,54 +154,45 @@ fn approximationSteepenedSigmoid(input: f64, aux_params: ?[]f64) f64 {
 }
 
 /// inverse absolute sigmoid
-fn inverseAbsoluteSigmoid(input: f64, aux_params: ?[]f64) f64 {
-    _ = aux_params;
+fn inverseAbsoluteSigmoid(input: f64, _: ?[]f64) f64 {
     return 0.5 + (input / (1.0 + @abs(input))) * 0.5;
 }
 
 /// left/right shifted sigmoid
-fn leftShiftedSigmoid(input: f64, aux_params: ?[]f64) f64 {
-    _ = aux_params;
+fn leftShiftedSigmoid(input: f64, _: ?[]f64) f64 {
     return 1.0 / (1.0 + @exp(-input - 2.4621365));
 }
 
-fn leftShiftedSteepenedSigmoid(input: f64, aux_params: ?[]f64) f64 {
-    _ = aux_params;
+fn leftShiftedSteepenedSigmoid(input: f64, _: ?[]f64) f64 {
     return 1.0 / (1.0 + @exp(-(4.924273 * input + 2.4621365)));
 }
 
-fn rightShiftedSteepenedSigmoid(input: f64, aux_params: ?[]f64) f64 {
-    _ = aux_params;
+fn rightShiftedSteepenedSigmoid(input: f64, _: ?[]f64) f64 {
     return 1.0 / (1.0 + @exp(-(4.924273 * input - 2.4621365)));
 }
 
 /// hyperbolic tangent
-fn hyperbolicTangent(input: f64, aux_params: ?[]f64) f64 {
-    _ = aux_params;
+fn hyperbolicTangent(input: f64, _: ?[]f64) f64 {
     return std.math.tanh(0.9 * input);
 }
 
 /// bipolar Gaussian w xrange->[-1,1] yrange->[-1,1]
-fn bipolarGaussian(input: f64, aux_params: ?[]f64) f64 {
-    _ = aux_params;
+fn bipolarGaussian(input: f64, _: ?[]f64) f64 {
     return 2.0 * @exp(-std.math.pow(f64, input * 2.5, 2.0)) - 1.0;
 }
 
 /// linear activation
-fn linear(input: f64, aux_params: ?[]f64) f64 {
-    _ = aux_params;
+fn linear(input: f64, _: ?[]f64) f64 {
     return input;
 }
 
 /// absolute linear activation
-fn absoluteLinear(input: f64, aux_params: ?[]f64) f64 {
-    _ = aux_params;
+fn absoluteLinear(input: f64, _: ?[]f64) f64 {
     return @abs(input);
 }
 
 /// linear activation w clipping; output is linear between [-1; 1] or clipped at -1/1 if outside range
-fn clippedLinear(input: f64, aux_params: ?[]f64) f64 {
-    _ = aux_params;
+fn clippedLinear(input: f64, _: ?[]f64) f64 {
     if (input < -1.0) {
         return -1.0;
     }
@@ -243,15 +203,12 @@ fn clippedLinear(input: f64, aux_params: ?[]f64) f64 {
 }
 
 /// null activator
-fn nullFunctor(input: f64, aux_params: ?[]f64) f64 {
-    _ = aux_params;
-    _ = input;
+fn nullFunctor(_: f64, _: ?[]f64) f64 {
     return 0.0;
 }
 
 /// sign activator
-fn signFunction(input: f64, aux_params: ?[]f64) f64 {
-    _ = aux_params;
+fn signFunction(input: f64, _: ?[]f64) f64 {
     if (std.math.isNan(input) or input == 0.0) {
         return 0.0;
     } else if (std.math.signbit(input)) {
@@ -262,14 +219,12 @@ fn signFunction(input: f64, aux_params: ?[]f64) f64 {
 }
 
 /// sine periodic activation with doubled period
-fn sineFunction(input: f64, aux_params: ?[]f64) f64 {
-    _ = aux_params;
+fn sineFunction(input: f64, _: ?[]f64) f64 {
     return @sin(2.0 * input);
 }
 
 /// step function x < 0 ? 0.0 : 1.0
-fn stepFunction(input: f64, aux_params: ?[]f64) f64 {
-    _ = aux_params;
+fn stepFunction(input: f64, _: ?[]f64) f64 {
     if (std.math.signbit(input)) {
         return 0.0;
     } else {
@@ -278,8 +233,7 @@ fn stepFunction(input: f64, aux_params: ?[]f64) f64 {
 }
 
 /// multiplies input values and returns multiplication result
-fn multiplyModule(inputs: []f64, aux_params: ?[]f64) [1]f64 {
-    _ = aux_params;
+fn multiplyModule(inputs: []f64, _: ?[]f64) [1]f64 {
     var res: f64 = 1.0;
     for (inputs) |v| {
         res *= v;
@@ -288,9 +242,8 @@ fn multiplyModule(inputs: []f64, aux_params: ?[]f64) [1]f64 {
 }
 
 /// finds maximal value among inputs and return it
-fn maxModule(inputs: []f64, aux_params: ?[]f64) [1]f64 {
-    _ = aux_params;
-    var max = std.math.floatMin(f64);
+fn maxModule(inputs: []f64, _: ?[]f64) [1]f64 {
+    var max: f64 = @floatFromInt(std.math.minInt(i64));
     for (inputs) |v| {
         max = @max(max, v);
     }
@@ -298,11 +251,21 @@ fn maxModule(inputs: []f64, aux_params: ?[]f64) [1]f64 {
 }
 
 /// finds minimal value among inputs and returns it
-fn minModule(inputs: []f64, aux_params: ?[]f64) [1]f64 {
-    _ = aux_params;
+fn minModule(inputs: []f64, _: ?[]f64) [1]f64 {
     var min = std.math.floatMax(f64);
     for (inputs) |v| {
         min = @min(min, v);
     }
     return .{min};
+}
+
+// Regression test for audit bug #5: integer division `1 / 32` evaluated to 0, which
+// flattened the approximation sigmoid. Expected values match goNEAT.
+test "approximationSigmoid values (regression #5)" {
+    const eps = 1e-12;
+    try std.testing.expectApproxEqAbs(@as(f64, 0.0), approximationSigmoid(-5.0, null), eps);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.125), approximationSigmoid(-2.0, null), eps);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.5), approximationSigmoid(0.0, null), eps);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.875), approximationSigmoid(2.0, null), eps);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), approximationSigmoid(5.0, null), eps);
 }

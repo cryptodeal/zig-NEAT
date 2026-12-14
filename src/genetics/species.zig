@@ -182,7 +182,7 @@ pub const Species = struct {
 
     /// Returns most fit organism for this Species.
     pub fn findChampion(self: *Species) ?*Organism {
-        var champ_fitness: f64 = 0;
+        var champ_fitness: f64 = -std.math.inf(f64); // goNEAT compares against `-1`, but this should not hurt
         var champ: ?*Organism = null;
 
         for (self.organisms.items) |org| {

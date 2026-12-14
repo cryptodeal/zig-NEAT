@@ -371,26 +371,29 @@ pub const Environment = struct {
 
     /// create neural net inputs from maze agent sensors
     pub fn getInputs(self: *Environment, allocator: std.mem.Allocator) ![]f64 {
-        const inputs_size: usize = self.hero.range_finders.len + self.hero.radar.len + 1;
+        const rf_len = self.hero.range_finders.len;
+        const inputs_size: usize = rf_len + self.hero.radar.len + 1;
         const inputs = try allocator.alloc(f64, inputs_size);
+        errdefer allocator.free(inputs);
         // bias
         inputs[0] = 1;
 
-        // range finders
-        var i: usize = 0;
-        while (i < self.hero.range_finders.len) : (i += 1) {
-            inputs[i + 1] = self.hero.range_finders[i] / self.hero.range_finder_range;
-            if (std.math.isNan(inputs[i + 1])) {
+        // range finders: slots 1 .. rf_len
+        for (self.hero.range_finders, 0..) |v, i| {
+            inputs[1 + i] = v / self.hero.range_finder_range;
+            if (std.math.isNan(inputs[1 + i])) {
                 std.log.debug("NAN in inputs from range finders", .{});
                 return error.NanInInputs;
             }
         }
 
-        // radar
+        // radar: slots rf_len + 1 .. end
+        // N.B. goNEAT_NS writes radar to `inputs[i+j]`, overwriting the last range finder
+        // and leaving the last slot unset; this intentionally diverges to fix that bug.
         for (self.hero.radar, 0..) |v, j| {
-            inputs[i + j] = v;
-            if (std.math.isNan(inputs[i + j])) {
-                std.log.debug("NAN in inputs from range finders\n", .{});
+            inputs[1 + rf_len + j] = v;
+            if (std.math.isNan(inputs[1 + rf_len + j])) {
+                std.log.debug("NAN in inputs from radar", .{});
                 return error.NanInInputs;
             }
         }
@@ -755,4 +758,23 @@ test "Environment" {
 
 test {
     std.testing.refAllDecls(@This());
+}
+
+// Regression test: radar values must land after the range finders (slots 1 + rf_len ..),
+// not overwrite the last range finder as goNEAT_NS `GetInputs` does.
+test "Environment getInputs layout" {
+    const allocator = std.testing.allocator;
+    var env = try Environment.readFromFile(allocator, std.testing.io, "data/medium_maze.txt");
+    defer env.deinit(allocator);
+
+    env.hero.range_finder_range = 100;
+    for (env.hero.range_finders, 0..) |*v, i| v.* = @as(f64, @floatFromInt(i + 1)) * 10;
+    for (env.hero.radar, 0..) |*v, j| v.* = @as(f64, @floatFromInt(j + 1)) * 2;
+
+    const inputs = try env.getInputs(allocator);
+    defer allocator.free(inputs);
+
+    const expected = [_]f64{ 1, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 2, 4, 6, 8 };
+    try std.testing.expectEqual(expected.len, inputs.len);
+    for (expected, inputs) |e, a| try std.testing.expectApproxEqAbs(e, a, 1e-12);
 }

@@ -61,7 +61,12 @@ pub const Substrate = struct {
         const total_neuron_count = last_hidden;
 
         var links: std.ArrayList(*FastNetworkLink) = .empty;
+        errdefer {
+            for (links.items) |l| l.deinit(allocator);
+            links.deinit(allocator);
+        }
         const bias_list = try allocator.alloc(f64, total_neuron_count);
+        errdefer allocator.free(bias_list);
         @memset(bias_list, 0);
 
         // give bias inputs to all hidden and output nodes.
@@ -206,6 +211,7 @@ pub const Substrate = struct {
 
         if (total_neuron_count == 0 or links.items.len == 0 or activations.len != total_neuron_count) {
             std.log.debug("failed to create network solver: links [{d}], nodes [{d}], activations [{d}]\n", .{ links.items.len, total_neuron_count, activations.len });
+            allocator.free(activations);
             return error.FailedToCreateNetworkSolver;
         }
         const modular_solver: *FastModularNetworkSolver = try .init(allocator, self.layout.bias_count(), self.layout.inputCount(), self.layout.outputCount(), total_neuron_count, activations, try links.toOwnedSlice(allocator), bias_list, null);

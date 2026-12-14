@@ -146,10 +146,10 @@ pub const NNode = struct {
                 },
                 3 => {
                     const neuron_type_u8 = try std.fmt.parseInt(u8, d, 10);
-                    node.neuron_type = @as(NodeNeuronType, @fromBackingInt(@intCast(neuron_type_u8)));
+                    node.neuron_type = std.enums.fromInt(NodeNeuronType, neuron_type_u8) orelse return error.MalformedNodeInGenomeFile;
                 },
                 4 => {
-                    node.activation_type = NodeActivationType.activationTypeByName(d);
+                    node.activation_type = try NodeActivationType.activationTypeByName(d);
                 },
                 else => continue,
             }
@@ -325,22 +325,22 @@ pub const NNode = struct {
         if (max_depth > 0 and d > max_depth) {
             return error.MaximalNetDepthExceeded;
         }
-        self.visited = true;
         if (self.isSensor()) {
             return d;
-        } else {
-            var max: i64 = d;
-            for (self.incoming.items) |l| {
-                if (l.in_node.?.visited) {
-                    continue;
-                }
-                const curr_depth = try l.in_node.?.depth(d + 1, max_depth);
-                if (curr_depth > max) {
-                    max = curr_depth;
-                }
-            }
-            return max;
         }
+        self.visited = true;
+        var max: i64 = d;
+        for (self.incoming.items) |l| {
+            if (l.in_node.?.visited) {
+                continue;
+            }
+            const curr_depth = try l.in_node.?.depth(d + 1, max_depth);
+            if (curr_depth > max) {
+                max = curr_depth;
+            }
+        }
+        self.visited = false;
+        return max;
     }
 
     /// Convenient method to check Network's node type (SENSOR, NEURON).
@@ -672,3 +672,57 @@ test "NNode node type" {
 // TODO: test "NNode" print debug {}
 
 // TODO: test "NNode string" {}
+
+// Regression test for audit bug #4: `visited` must be cleared before returning,
+// otherwise a node reached first through a short path is skipped on a longer path.
+test "NNode `depth` revisits shared node on longer path" {
+    const allocator = std.testing.allocator;
+    const sensor = try NNode.init(allocator, 1, .input);
+    defer sensor.deinit(allocator);
+    const b = try NNode.init(allocator, 2, .hidden);
+    defer b.deinit(allocator);
+    const c = try NNode.init(allocator, 3, .hidden);
+    defer c.deinit(allocator);
+    const out = try NNode.init(allocator, 4, .output);
+    defer out.deinit(allocator);
+
+    // B <- S
+    const l_bs = try b.addIncoming(allocator, sensor, 1.0);
+    defer l_bs.deinit(allocator);
+    // short path first: O <- B
+    const l_ob = try out.addIncoming(allocator, b, 1.0);
+    defer l_ob.deinit(allocator);
+    // longer path second: O <- C <- B
+    const l_oc = try out.addIncoming(allocator, c, 1.0);
+    defer l_oc.deinit(allocator);
+    const l_cb = try c.addIncoming(allocator, b, 1.0);
+    defer l_cb.deinit(allocator);
+
+    try std.testing.expectEqual(@as(i64, 3), try out.depth(0, 0));
+    // a second call must give the same result (no stale `visited` flags)
+    try std.testing.expectEqual(@as(i64, 3), try out.depth(0, 0));
+    try std.testing.expect(!out.visited and !b.visited and !c.visited and !sensor.visited);
+}
+
+// Regression test for audit bug #4: sensors must not be marked visited,
+// otherwise a second path ending at the same sensor is cut short.
+test "NNode `depth` does not mark sensors visited" {
+    const allocator = std.testing.allocator;
+    const sensor = try NNode.init(allocator, 1, .input);
+    defer sensor.deinit(allocator);
+    const hidden = try NNode.init(allocator, 2, .hidden);
+    defer hidden.deinit(allocator);
+    const out = try NNode.init(allocator, 3, .output);
+    defer out.deinit(allocator);
+
+    // O <- S first, then O <- H <- S
+    const l_os = try out.addIncoming(allocator, sensor, 1.0);
+    defer l_os.deinit(allocator);
+    const l_oh = try out.addIncoming(allocator, hidden, 1.0);
+    defer l_oh.deinit(allocator);
+    const l_hs = try hidden.addIncoming(allocator, sensor, 1.0);
+    defer l_hs.deinit(allocator);
+
+    try std.testing.expectEqual(@as(i64, 2), try out.depth(0, 0));
+    try std.testing.expect(!out.visited and !hidden.visited and !sensor.visited);
+}

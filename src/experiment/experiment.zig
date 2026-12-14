@@ -259,7 +259,7 @@ pub const Experiment = struct {
     }
 
     fn penaltyScore(self: *Experiment, mean_complexity: f64) f64 {
-        return self.avgEpochDuration() * self.avgGenerationsPerTrial() * mean_complexity;
+        return (self.avgEpochDuration() / @as(f64, std.time.ns_per_ms)) * self.avgGenerationsPerTrial() * mean_complexity;
     }
 
     /// Used to run specific experiment using provided `start_genome` and specific evaluator for each epoch of the experiment.
@@ -362,4 +362,26 @@ test "Experiment avg Trial duration" {
     try exp.trials.append(allocator, trial3);
 
     try std.testing.expectEqual(@as(f64, 5), exp.avgTrialDuration());
+}
+
+// Regression test for audit bug #10: the penalty score must use the average epoch
+// duration in milliseconds (goNEAT: `avgEpochDuration / time.Millisecond`).
+test "Experiment penalty score uses milliseconds (regression #10)" {
+    const allocator = std.testing.allocator;
+    var exp = try Experiment.init(allocator, 1);
+    defer exp.deinit(allocator);
+    const trial = try Trial.init(allocator, 1);
+    try exp.trials.append(allocator, trial);
+    var gen_id: usize = 0;
+    while (gen_id < 2) : (gen_id += 1) {
+        const gen = try Generation.init(allocator, gen_id, 1);
+        gen.fitness = &.{};
+        gen.age = &.{};
+        gen.complexity = &.{};
+        gen.duration = 2 * std.time.ns_per_ms;
+        try trial.generations.append(allocator, gen);
+    }
+
+    // 2 ms average epoch * 2 generations per trial * mean complexity 3
+    try std.testing.expectApproxEqAbs(@as(f64, 12.0), exp.penaltyScore(3.0), 1e-9);
 }

@@ -65,9 +65,9 @@ pub const Trial = struct {
         defer orgs.deinit(allocator);
         for (self.generations.items) |e| {
             if (!only_solvers) {
-                try orgs.append(e.champion.?);
+                try orgs.append(allocator, e.champion.?);
             } else if (e.solved) {
-                try orgs.append(e.champion.?);
+                try orgs.append(allocator, e.champion.?);
             }
         }
         if (orgs.items.len > 0) {

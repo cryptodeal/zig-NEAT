@@ -98,7 +98,11 @@ const CartPoleGenerationEvaluator = struct {
             theta_dot = @as(f64, @floatFromInt(@mod(@as(i32, @intCast(rand.int(i31))), 3000))) / 1000 - 1.5;
         }
 
-        const net_depth = try net.maxActivationDepthCapped(0);
+        const net_depth = net.maxActivationDepthCapped(0) catch |err| {
+            // Go logs a warning and ends up returning 1 step (ForwardSteps with depth -1 never activates)
+            std.log.err("Failed to estimate maximal depth of the network with loop: {s}", .{@errorName(err)});
+            return 1;
+        };
         if (net_depth == 0) {
             // possibly disconnected - return minimal fitness score
             std.log.err("Failed to estimate maximal depth of the network with loop.\nUsing default depth: {d}", .{net_depth});
@@ -119,7 +123,10 @@ const CartPoleGenerationEvaluator = struct {
             net.loadSensors(in);
 
             // activate the network based on the input
-            const res = try net.forwardSteps(allocator, net_depth);
+            const res = net.forwardSteps(allocator, net_depth) catch |err| {
+                std.log.err("Failed to activate Network, reason: {s}", .{@errorName(err)});
+                return 1;
+            };
             if (!res) {
                 // if it loops, exit returning only fitness of 1 step
                 std.log.err("Failed to activate Network!", .{});

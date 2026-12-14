@@ -53,3 +53,9 @@ pub fn main(init: std.process.Init) !void {
     const evaluator = GenerationEvaluator.init(&gen_eval);
     try experiment.execute(allocator, init.io, prng.random(), options, start_genome, evaluator, null);
 }
+
+test {
+    _ = @import("dataset.zig");
+    _ = @import("environment.zig");
+    _ = @import("retina.zig");
+}

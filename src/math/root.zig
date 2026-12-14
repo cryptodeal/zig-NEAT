@@ -56,5 +56,6 @@ test "network math tests" {
 }
 
 test {
+    _ = @import("activations.zig");
     std.testing.refAllDecls(@This());
 }

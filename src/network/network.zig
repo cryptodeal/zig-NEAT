@@ -33,9 +33,7 @@ pub const Network = struct {
     inputs: []*NNode,
 
     /// Slice of NNodes that connect Network modules.
-    control_nodes: []*NNode = undefined,
-    /// Flag indicating whether Network control_nodes have been allocated (used for deinit).
-    has_control_nodes: bool = false,
+    control_nodes: []*NNode = &.{},
 
     /// List of all NNodes in the Network including MIMOControlNodes.
     all_nodes_MIMO: std.ArrayList(*NNode),
@@ -69,7 +67,6 @@ pub const Network = struct {
     pub fn initModular(allocator: std.mem.Allocator, in: []*NNode, out: []*NNode, all: []*NNode, control: []*NNode, net_id: i64) !*Network {
         var self: *Network = try Network.init(allocator, in, out, all, net_id);
         self.control_nodes = control;
-        self.has_control_nodes = true;
         for (control) |node| {
             for (node.incoming.items) |edge| {
                 try self.graph.addEdge(allocator, edge.in_node.?.id, {}, edge.out_node.?.id, {}, edge.cxn_weight);
@@ -84,14 +81,12 @@ pub const Network = struct {
 
     /// Frees all associated memory.
     pub fn deinit(self: *Network, allocator: std.mem.Allocator) void {
-        if (self.has_control_nodes) {
-            for (self.control_nodes) |n| {
-                for (n.outgoing.items) |l| {
-                    l.deinit(allocator);
-                }
+        for (self.control_nodes) |n| {
+            for (n.outgoing.items) |l| {
+                l.deinit(allocator);
             }
-            allocator.free(self.control_nodes);
         }
+        allocator.free(self.control_nodes);
         for (self.all_nodes_MIMO.items) |n| {
             for (n.incoming.items) |l| {
                 l.deinit(allocator);
@@ -168,38 +163,37 @@ pub const Network = struct {
         allocator.free(in_connects);
 
         // walk through control neurons
-        const mod_count = if (self.has_control_nodes) self.control_nodes.len else 0;
+        const mod_count = self.control_nodes.len;
         var modules = try allocator.alloc(*FastControlNode, mod_count);
-        if (self.has_control_nodes) {
-            for (self.control_nodes, 0..) |cn, i| {
-                // collect inputs
-                var inputs = try allocator.alloc(usize, cn.incoming.items.len);
-                for (cn.incoming.items, 0..) |in, j| {
-                    const in_i = neuron_lookup.get(in.in_node.?.id);
-                    if (in_i != null) {
-                        const in_idx = in_i.?;
-                        inputs[j] = in_idx;
-                    } else {
-                        std.log.debug("failed lookup for input neuron with id {d} at control neuron {d}\n", .{ in.in_node.?.id, cn.id });
-                        return error.NeuronLookupFailed;
-                    }
+        for (self.control_nodes, 0..) |cn, i| {
+            // collect inputs
+            var inputs = try allocator.alloc(usize, cn.incoming.items.len);
+            for (cn.incoming.items, 0..) |in, j| {
+                const in_i = neuron_lookup.get(in.in_node.?.id);
+                if (in_i != null) {
+                    const in_idx = in_i.?;
+                    inputs[j] = in_idx;
+                } else {
+                    std.log.debug("failed lookup for input neuron with id {d} at control neuron {d}\n", .{ in.in_node.?.id, cn.id });
+                    return error.NeuronLookupFailed;
                 }
-                // collect outputs
-                var outputs = try allocator.alloc(usize, cn.outgoing.items.len);
-                for (cn.outgoing.items, 0..) |out, j| {
-                    const out_i = neuron_lookup.get(out.out_node.?.id);
-                    if (out_i != null) {
-                        const out_idx = out_i.?;
-                        outputs[j] = out_idx;
-                    } else {
-                        std.log.debug("failed lookup for output neuron with id {d} at control neuron {d}\n", .{ out.out_node.?.id, cn.id });
-                        return error.NeuronLookupFailed;
-                    }
-                }
-                // build control node
-                modules[i] = try FastControlNode.init(allocator, inputs, outputs, cn.activation_type);
             }
+            // collect outputs
+            var outputs = try allocator.alloc(usize, cn.outgoing.items.len);
+            for (cn.outgoing.items, 0..) |out, j| {
+                const out_i = neuron_lookup.get(out.out_node.?.id);
+                if (out_i != null) {
+                    const out_idx = out_i.?;
+                    outputs[j] = out_idx;
+                } else {
+                    std.log.debug("failed lookup for output neuron with id {d} at control neuron {d}\n", .{ out.out_node.?.id, cn.id });
+                    return error.NeuronLookupFailed;
+                }
+            }
+            // build control node
+            modules[i] = try FastControlNode.init(allocator, inputs, outputs, cn.activation_type);
         }
+
         const modular_solver = try FastModularNetworkSolver.init(allocator, bias_neuron_count, input_neuron_count, output_neuron_count, total_neuron_count, activations, try connections.toOwnedSlice(allocator), biases, modules);
         return Solver.init(modular_solver);
     }
@@ -252,9 +246,7 @@ pub const Network = struct {
 
     /// Checks whether NNode with given Id is a control node.
     pub fn isControlNode(self: *Network, nid: i64) bool {
-        if (self.has_control_nodes) {
-            for (self.control_nodes) |cn| if (cn.id == nid) return true;
-        }
+        for (self.control_nodes) |cn| if (cn.id == nid) return true;
         return false;
     }
 
@@ -355,13 +347,11 @@ pub const Network = struct {
             }
 
             // activate all MIMO control genes to propagate activation through genome modules
-            if (self.has_control_nodes) {
-                for (self.control_nodes) |cn| {
-                    cn.is_active = false;
-                    // activate control MIMO node as control module
-                    try activateModule(allocator, cn);
-                    cn.is_active = true;
-                }
+            for (self.control_nodes) |cn| {
+                cn.is_active = false;
+                // activate control MIMO node as control module
+                try activateModule(allocator, cn);
+                cn.is_active = true;
             }
 
             one_time = true;
@@ -440,7 +430,7 @@ pub const Network = struct {
 
     /// Returns the number of nodes in the Network.
     pub fn nodeCount(self: *Network) usize {
-        if (!self.has_control_nodes or self.control_nodes.len == 0) {
+        if (self.control_nodes.len == 0) {
             return self.all_nodes.len;
         } else {
             return self.all_nodes.len + self.control_nodes.len;
@@ -453,7 +443,7 @@ pub const Network = struct {
         for (self.all_nodes) |node| {
             self.num_links += node.incoming.items.len;
         }
-        if (self.has_control_nodes and self.control_nodes.len != 0) {
+        if (self.control_nodes.len != 0) {
             for (self.control_nodes) |node| {
                 self.num_links += node.incoming.items.len;
                 self.num_links += node.outgoing.items.len;
@@ -496,7 +486,7 @@ pub const Network = struct {
 
     /// Used to find the maximum number of neuron layers to be activated between an output and an input layers.
     pub fn maxActivationDepth(self: *Network, allocator: std.mem.Allocator, rand: std.Random) !i64 {
-        if (!self.has_control_nodes or self.control_nodes.len == 0) {
+        if (self.control_nodes.len == 0) {
             return self.maxActivationDepthCapped(0);
         } else {
             return self.maxActivationDepthModular(allocator, rand);
@@ -508,12 +498,12 @@ pub const Network = struct {
     /// If Network depth exceeds provided `max_depth_cap` value, returns error indicating that calculation stopped.
     /// If `max_depth_cap` is less or equal to zero no maximal depth limitation will be set. Unsupported for modular Networks.
     pub fn maxActivationDepthCapped(self: *Network, max_depth_cap: i64) !i64 {
-        if (self.has_control_nodes and self.control_nodes.len > 0) {
+        if (self.control_nodes.len > 0) {
             std.log.debug("unsupported for modular networks", .{});
             return error.ErrModularNetworkUnsupported;
         }
 
-        if (self.all_nodes.len == self.inputs.len + self.outputs.len and !self.has_control_nodes or self.control_nodes.len == 0) {
+        if (self.all_nodes.len == self.inputs.len + self.outputs.len and self.control_nodes.len == 0) {
             return 1;
         }
 
@@ -988,4 +978,21 @@ test "Modular Network base nodes" {
     defer net.deinit(allocator);
     const base_nodes = net.getBaseNodes();
     try std.testing.expectEqual(base_nodes.len, net.all_nodes.len);
+}
+
+// Regression test for audit bug #3: a network built without control nodes must have an
+// empty (not undefined) `control_nodes` slice, take the non-modular depth path and free cleanly.
+// Also guards bug #4: repeated depth queries must not be affected by stale `visited` flags.
+test "Network without control nodes (regression #3, #4)" {
+    const allocator = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(std.testing.random_seed);
+    const rand = prng.random();
+    var net = try buildNetwork(allocator);
+    defer net.deinit(allocator);
+
+    try std.testing.expectEqual(@as(usize, 0), net.control_nodes.len);
+    try std.testing.expectEqual(@as(i64, 3), try net.maxActivationDepthCapped(0));
+    try std.testing.expectEqual(@as(i64, 3), try net.maxActivationDepthCapped(0));
+    try std.testing.expectEqual(@as(i64, 3), try net.maxActivationDepth(allocator, rand));
+    for (net.all_nodes) |n| try std.testing.expect(!n.visited);
 }

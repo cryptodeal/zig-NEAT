@@ -136,9 +136,9 @@ pub const Options = struct {
     gen_compat_method: GenomeCompatibilityMethod = undefined,
 
     /// Neuron nodes activation function list to choose from.
-    node_activators: []NodeActivationType = undefined,
+    node_activators: []NodeActivationType = &.{},
     /// Probabilities of selection of the specific node activator function.
-    node_activators_prob: []f64 = undefined,
+    node_activators_prob: []f64 = &.{},
 
     // The log output details level.
     log_level: std.log.Level = .info,
@@ -156,12 +156,8 @@ pub const Options = struct {
         defer file.close(io);
         var buf: [4096]u8 = undefined;
         var reader = file.reader(io, &buf);
-
         var json_reader = std.json.Reader.init(allocator, &reader.interface);
         defer json_reader.deinit();
-
-        // TODO (@cryptodeal): need to verify this handles pointers and is
-        // manually being freed as expected (NO LEAKS!!!).
         return std.json.parseFromTokenSourceLeaky(*Options, allocator, &json_reader, .{ .allocate = .alloc_always });
     }
 
@@ -208,19 +204,26 @@ pub const Options = struct {
         defer output_file.close(io);
         var buf: [4096]u8 = undefined;
         var writer = output_file.writer(io, &buf);
-        try std.json.Stringify.value(self, .{}, &writer);
+        try std.json.Stringify.value(self, .{}, &writer.interface);
         try writer.flush();
     }
 
     /// Returns next random node activation type among registered with Options.
     pub fn randomNodeActivationType(self: *Options, rand: std.Random) !NodeActivationType {
+        if (self.node_activators.len == 0) {
+            return error.NoActivatorsRegistered;
+        }
         // quick check for the most cases
         if (self.node_activators.len == 1) {
             return self.node_activators[0];
         }
+        // find random activator
+        if (self.node_activators.len != self.node_activators_prob.len) {
+            return error.ActivatorsProbabilitiesNumberMismatch;
+        }
         // find next random
         const idx = math.singleRouletteThrow(rand, self.node_activators_prob);
-        if (idx < 0 or @as(usize, @intCast(idx)) == self.node_activators.len) {
+        if (idx < 0 or @as(usize, @intCast(idx)) >= self.node_activators.len) {
             std.log.debug("unexpected error when trying to find random node activator, activator index: {d}\n", .{idx});
             return error.NodeActivationTypeInvalid;
         }
@@ -250,21 +253,23 @@ pub const HyperNEATContext = struct {
 
     /// Writes the HyperNEATContext to a JSON file (path relative to CWD).
     pub fn toJson(self: *HyperNEATContext, io: std.Io, path: []const u8) !void {
-        var output_file = try getWritableFile(path);
+        var output_file = try getWritableFile(io, path);
         defer output_file.close(io);
         var buf: [4096]u8 = undefined;
         var writer = output_file.writer(io, &buf);
-        try std.json.Stringify.value(self, .{}, &writer);
+        try std.json.Stringify.value(self, .{}, &writer.interface);
         try writer.flush();
     }
 
     /// Initializes HyperNEATContext by reading from JSON file (path relative to CWD).
     pub fn fromJson(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !*HyperNEATContext {
-        const buf = try readFile(allocator, io, path);
-        defer allocator.free(buf);
-        // TODO (@cryptodeal): need to verify this handles pointers and is
-        // manually being freed as expected (NO LEAKS!!!).
-        return std.json.parseFromSliceLeaky(*HyperNEATContext, allocator, buf, .{ .allocate = .alloc_always });
+        var file = try getReadableFile(io, path);
+        defer file.close(io);
+        var buf: [4096]u8 = undefined;
+        var reader = file.reader(io, &buf);
+        var json_reader = std.json.Reader.init(allocator, &reader.interface);
+        defer json_reader.deinit();
+        return std.json.parseFromTokenSourceLeaky(*HyperNEATContext, allocator, &json_reader, .{ .allocate = .alloc_always });
     }
 
     /// Frees all associated memory.
@@ -302,17 +307,19 @@ pub const ESHyperNEATContext = struct {
         defer output_file.close(io);
         var buf: [4096]u8 = undefined;
         var writer = output_file.writer(io, &buf);
-        try std.json.Stringify.value(self, .{}, &writer);
+        try std.json.Stringify.value(self, .{}, &writer.interface);
         try writer.flush();
     }
 
     /// Initializes ESHyperNEATContext by reading from JSON file (path relative to CWD).
     pub fn fromJson(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !*ESHyperNEATContext {
-        const buf = try readFile(allocator, io, path);
-        defer allocator.free(buf);
-        // TODO (@cryptodeal): need to verify this handles pointers and is
-        // manually being freed as expected (NO LEAKS!!!).
-        return std.json.parseFromSliceLeaky(*ESHyperNEATContext, allocator, buf, .{ .allocate = .alloc_always });
+        var file = try getReadableFile(io, path);
+        defer file.close(io);
+        var buf: [4096]u8 = undefined;
+        var reader = file.reader(io, &buf);
+        var json_reader = std.json.Reader.init(allocator, &reader.interface);
+        defer json_reader.deinit();
+        return std.json.parseFromTokenSourceLeaky(*ESHyperNEATContext, allocator, &json_reader, .{ .allocate = .alloc_always });
     }
 
     /// Frees all associated memory.

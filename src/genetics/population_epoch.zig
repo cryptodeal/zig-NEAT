@@ -210,14 +210,27 @@ pub const ParallelPopulationEpochExecutor = struct {
         var ctx = try WorkerCtx.init(allocator, sp_num);
         defer ctx.deinit(allocator);
 
+        // std.Random is not thread safe, so each worker gets its own PRNG seeded from the shared one.
+        const seeds = try allocator.alloc(u64, sp_num);
+        defer allocator.free(seeds);
+        for (seeds) |*seed| seed.* = rand.int(u64);
+
         var group: std.Io.Group = .init;
         for (pop.species.items, 0..) |species, i| {
-            group.concurrent(io, parallelExecutorWorkerFn, .{ allocator, io, rand, ctx, species, opts, generation, pop, self.sequential.sorted_species.items, i }) catch {
+            group.concurrent(io, parallelExecutorWorkerFn, .{ allocator, io, seeds[i], ctx, species, opts, generation, pop, self.sequential.sorted_species.items, i }) catch {
                 // concurrency unavailable, fallback to async
-                group.async(io, parallelExecutorWorkerFn, .{ allocator, io, rand, ctx, species, opts, generation, pop, self.sequential.sorted_species.items, i });
+                group.async(io, parallelExecutorWorkerFn, .{ allocator, io, seeds[i], ctx, species, opts, generation, pop, self.sequential.sorted_species.items, i });
             };
         }
         try group.await(io);
+
+        // propagate the first worker error (Go returns it from the errgroup)
+        if (ctx.err) |err| {
+            for (ctx.res) |res| {
+                if (res.babies) |babies| for (babies) |baby| baby.deinit(allocator);
+            }
+            return err;
+        }
 
         // read reproduction results, instantiate progeny and speciate over population
         var babies: std.ArrayList(*Organism) = .empty;
@@ -254,6 +267,8 @@ pub const WorkerCtx = struct {
     mu: std.Io.Mutex = .init,
     /// Slice of reproduction results (item per species).
     res: []*ReproductionResult,
+    /// The first error returned by a worker, if any.
+    err: ?anyerror = null,
 
     /// Initializes a new WorkerCtx.
     pub fn init(allocator: std.mem.Allocator, count: usize) !*WorkerCtx {
@@ -274,11 +289,19 @@ pub const WorkerCtx = struct {
     }
 };
 
-fn parallelExecutorWorkerFn(allocator: std.mem.Allocator, io: std.Io, rand: std.Random, ctx: *WorkerCtx, species: *Species, opts: *Options, generation: usize, pop: *Population, sorted_species: []*Species, idx: usize) !void {
-    const res = species.reproduce(allocator, io, rand, opts, generation, pop, sorted_species) catch return error.Canceled;
+fn parallelExecutorWorkerFn(allocator: std.mem.Allocator, io: std.Io, seed: u64, ctx: *WorkerCtx, species: *Species, opts: *Options, generation: usize, pop: *Population, sorted_species: []*Species, idx: usize) std.Io.Cancelable!void {
+    var prng = std.Random.DefaultPrng.init(seed);
+    const rand = prng.random();
+    const res = species.reproduce(allocator, io, rand, opts, generation, pop, sorted_species) catch |err| {
+        try ctx.mu.lock(io);
+        defer ctx.mu.unlock(io);
+        if (ctx.err == null) ctx.err = err;
+        return;
+    };
     try ctx.mu.lock(io);
     defer ctx.mu.unlock(io);
     ctx.res[idx].babies = res;
+    ctx.res[idx].species_id = species.id;
 }
 
 /// Sorts Species by max original fitness of its best Organism; if fitness scores
@@ -286,17 +309,12 @@ fn parallelExecutorWorkerFn(allocator: std.mem.Allocator, io: std.Io, rand: std.
 pub fn speciesOrgSort(_: void, a: *Species, b: *Species) bool {
     const org1 = a.organisms.items[0];
     const org2 = b.organisms.items[0];
-    if (org1.fitness < org2.fitness) {
-        return true;
-    } else if (org1.fitness == org2.fitness) {
-        // try to promote less complex organism
-        const complexity1 = org1.phenotype.?.complexity();
-        const complexity2 = org2.phenotype.?.complexity();
-        if (complexity1 > complexity2) {
-            return true; // higher complexity is less
-        } else if (complexity1 == complexity2) {
-            return org1.genotype.id < org2.genotype.id;
-        }
+    if (org1.og_fitness < org2.og_fitness) {
+        // try to promote most fit species
+        return true; // Lower fitness is less
+    } else if (org1.og_fitness == org2.og_fitness) {
+        // try to promote younger species
+        return a.age > b.age; // Higher Age is Less
     }
     return false;
 }
@@ -380,4 +398,30 @@ test "ParallelPopulationEpochExecutor next epoch" {
 
     const res = try parallelExecutorNextEpoch(allocator, std.testing.io, rand, pop, &opts);
     try std.testing.expect(res);
+}
+
+// Regression test for audit bug #2: species must be ordered by the original (unadjusted)
+// fitness of their best organism, with the older species sorting lower on ties (goNEAT behaviour).
+test "speciesOrgSort uses og_fitness and age tie-break (regression #2)" {
+    const allocator = std.testing.allocator;
+    const buildTestSpeciesWithOrganisms = @import("species.zig").buildTestSpeciesWithOrganisms;
+    const a = try buildTestSpeciesWithOrganisms(allocator, 1);
+    defer a.deinit(allocator);
+    const b = try buildTestSpeciesWithOrganisms(allocator, 2);
+    defer b.deinit(allocator);
+
+    // adjusted fitness says a > b, original fitness says a < b
+    a.organisms.items[0].fitness = 100.0;
+    a.organisms.items[0].og_fitness = 1.0;
+    b.organisms.items[0].fitness = 1.0;
+    b.organisms.items[0].og_fitness = 100.0;
+    try std.testing.expect(speciesOrgSort({}, a, b));
+    try std.testing.expect(!speciesOrgSort({}, b, a));
+
+    // equal original fitness: the older species is "less"
+    b.organisms.items[0].og_fitness = 1.0;
+    a.age = 10;
+    b.age = 2;
+    try std.testing.expect(speciesOrgSort({}, a, b));
+    try std.testing.expect(!speciesOrgSort({}, b, a));
 }

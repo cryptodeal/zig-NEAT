@@ -396,17 +396,17 @@ pub const Genome = struct {
         return inn_num + 1;
     }
 
-    pub fn addNode(self: *Genome, node: *NNode) !void {
-        self.nodes = try nodeInsert(self.allocator, self.nodes, node);
-        self.mapNodeId(node);
+    pub fn addNode(self: *Genome, allocator: std.mem.Allocator, node: *NNode) !void {
+        self.nodes = try nodeInsert(allocator, self.nodes, node);
+        try self.mapNodeId(allocator, node);
     }
 
-    pub fn addNodes(self: *Genome, nodes: []*NNode) !void {
-        for (nodes) |n| try self.addNode(n);
+    pub fn addNodes(self: *Genome, allocator: std.mem.Allocator, nodes: []*NNode) !void {
+        for (nodes) |n| try self.addNode(allocator, n);
     }
 
-    pub fn mapNodeId(self: *Genome, node: *NNode) !void {
-        try self.node_by_id_map.put(node.id, node);
+    pub fn mapNodeId(self: *Genome, allocator: std.mem.Allocator, node: *NNode) !void {
+        try self.node_by_id_map.put(allocator, node.id, node);
     }
 
     /// Returns true if this Genome already includes provided NNode.
@@ -429,7 +429,7 @@ pub const Genome = struct {
     /// Returns true if this Genome already includes provided Gene.
     pub fn hasGene(self: *Genome, gene: *Gene) !bool {
         const inn = try self.getNextGeneInnovNum();
-        if (gene.innovation_num > inn) {
+        if (gene.innovation_num >= inn) {
             // gene has innovation num greater than found in this genome;
             // this means that this gene is not from this genome lineage
             return false;
@@ -727,13 +727,14 @@ pub const Genome = struct {
             idx = 0;
         }
         // find split idx
-        var i: usize = idx - 1;
-        while (i >= 0) : (i -= 1) {
+        var i: usize = idx;
+        while (i > 0) {
+            i -= 1;
             if (n.?.id == used_nodes[i].id) {
                 idx = i;
                 break;
             } else if (n.?.id > used_nodes[i].id) {
-                idx = i + 1;
+                idx = i + 1; // previous
                 break;
             }
         }
@@ -769,13 +770,14 @@ pub const Genome = struct {
             idx = 0;
         }
         // find split idx
-        var i: usize = idx - 1;
-        while (i >= 0) : (i -= 1) {
+        var i: usize = idx;
+        while (i > 0) {
+            i -= 1;
             if (g.?.innovation_num == used_genes[i].innovation_num) {
                 idx = i;
                 break;
             } else if (g.?.innovation_num > used_genes[i].innovation_num) {
-                idx = i + 1;
+                idx = i + 1; // previous
                 break;
             }
         }
@@ -1044,7 +1046,9 @@ pub const Genome = struct {
                 var gene: ?*Gene = null;
                 // check whether this innovation already occurred in population
                 var innovation_found = false;
-                for (innovations.innovations.items) |inn| {
+                const known_innovations = try innovations.innovationsCopy(allocator, io);
+                defer allocator.free(known_innovations);
+                for (known_innovations) |inn| {
                     if (inn.innovation_type == .new_link and inn.in_node_id == sensor.id and inn.out_node_id == output.id and !inn.is_recurrent) {
                         gene = try Gene.initWithTrait(allocator, self.traits[inn.new_trait_num], inn.new_weight, sensor, output, false, inn.innovation_num, 0);
                         innovation_found = true;
@@ -1070,6 +1074,7 @@ pub const Genome = struct {
                 } else if (gene != null and try self.hasGene(gene.?)) {
                     // TODO (@cryptodeal): Re-enable logger once properly implemented.
                     // logger.info("GENOME: Connect sensors innovation found [{any}] in the same genome [{d}] for gene: {any}\n{any}", .{ innovation_found, self.id, gene, self }, @src());
+                    gene.?.deinit(allocator);
                     return false;
                 }
 
@@ -1185,7 +1190,9 @@ pub const Genome = struct {
             var gene: ?*Gene = null;
             // check whether innovaton already occurred in population
             var innovation_found = false;
-            for (innovations.innovations.items) |inn| {
+            const known_innovations = try innovations.innovationsCopy(allocator, io);
+            defer allocator.free(known_innovations);
+            for (known_innovations) |inn| {
                 // match the innovation in innovation list
                 if (inn.innovation_type == .new_link and inn.in_node_id == node1.?.id and inn.out_node_id == node2.?.id and inn.is_recurrent == do_recur) {
                     // Create new gene
@@ -1213,6 +1220,7 @@ pub const Genome = struct {
             } else if (gene != null and try self.hasGene(gene.?)) {
                 // TODO (@cryptodeal): Re-enable logger once properly implemented.
                 // logger.info("GENOME: Mutate add link innovation found [{any}] in the same genome [{d}] for gene: {any}\n{any}\n", .{ innovation_found, self.id, gene.?, self }, @src());
+                gene.?.deinit(allocator);
                 return false;
             }
 
@@ -1221,6 +1229,7 @@ pub const Genome = struct {
                 // TODO (@cryptodeal): Re-enable logger once properly implemented.
                 // logger.warn("Recurent link created when recurency is not enabled: {any}", .{gene}, @src());
                 // logger.err("wrong gene created\n{any}", .{self}, @src());
+                gene.?.deinit(allocator);
                 return GenomeError.WrongGeneCreated;
             }
 
@@ -1299,7 +1308,9 @@ pub const Genome = struct {
 
         // check whether this innovation already occurred in the population
         var innovation_found = false;
-        for (innovations.innovations.items) |inn| {
+        const known_innovations = try innovations.innovationsCopy(allocator, io);
+        defer allocator.free(known_innovations);
+        for (known_innovations) |inn| {
             // We check to see if an innovation already occurred that was:
             //   - A new node
             //   - Stuck between the same nodes as were chosen for this mutation
@@ -1358,6 +1369,9 @@ pub const Genome = struct {
             // If proceed than we will have duplicated Node and genes - so we're skipping this.
             // TODO (@cryptodeal): Re-enable logger once properly implemented.
             // logger.info("GENOME: Add node innovation found [{any}] in the same genome [{d}] for node [{d}]\n{any}\n", .{ innovation_found, self.id, node.?.id, self }, @src());
+            gene1.?.deinit(allocator);
+            gene2.?.deinit(allocator);
+            node.?.deinit(allocator);
             return false;
         }
 
@@ -1748,16 +1762,17 @@ pub const Genome = struct {
         // check if parent's MIMO control genes should be inherited
         if ((self.control_genes != null and self.control_genes.?.len != 0) or (og.control_genes != null and og.control_genes.?.len != 0)) {
             // MIMO control genes found at least in one parent - append it to child if appropriate
-            var control_data = try self.mateModules(allocator, &child_nodes_map, og);
-            defer control_data.deinit(allocator);
-            if (control_data.nodes.len > 0) {
-                var tmp_nodes: std.ArrayList(*NNode) = .fromOwnedSlice(new_nodes);
-                try tmp_nodes.appendSlice(allocator, control_data.nodes);
-                new_nodes = try tmp_nodes.toOwnedSlice(allocator);
+            if (try self.mateModules(allocator, &child_nodes_map, og, new_traits)) |control_data| {
+                defer allocator.free(control_data.nodes);
+                if (control_data.nodes.len > 0) {
+                    // append extra IO nodes of MIMO genes not found in child
+                    var tmp_nodes: std.ArrayList(*NNode) = .fromOwnedSlice(new_nodes);
+                    try tmp_nodes.appendSlice(allocator, control_data.nodes);
+                    new_nodes = try tmp_nodes.toOwnedSlice(allocator);
+                }
+                // return new modular genome
+                return Genome.initModular(allocator, genome_id, new_traits, new_nodes, new_genes, control_data.modules);
             }
-            defer allocator.free(control_data.nodes);
-            // return new modular genome
-            return Genome.initModular(allocator, genome_id, new_traits, new_nodes, new_genes, control_data.modules);
         }
         // return plain new Genome
         return Genome.init(allocator, genome_id, new_traits, new_nodes, new_genes);
@@ -1961,17 +1976,17 @@ pub const Genome = struct {
         // check if parent's MIMO control genes should be inherited
         if ((self.control_genes != null and self.control_genes.?.len != 0) or (og.control_genes != null and og.control_genes.?.len != 0)) {
             // MIMO control genes found at least in one parent - append it to child if appropriate
-            var control_data = try self.mateModules(allocator, &child_nodes_map, og);
-            defer control_data.deinit(allocator);
-            if (control_data.nodes.len > 0) {
-                var tmp_nodes: std.ArrayList(*NNode) = .empty;
-                try tmp_nodes.appendSlice(allocator, new_nodes);
-                try tmp_nodes.appendSlice(allocator, control_data.nodes);
-                new_nodes = try tmp_nodes.toOwnedSlice(allocator);
+            if (try self.mateModules(allocator, &child_nodes_map, og, new_traits)) |control_data| {
+                defer allocator.free(control_data.nodes);
+                if (control_data.nodes.len > 0) {
+                    // append extra IO nodes of MIMO genes not found in child
+                    var tmp_nodes: std.ArrayList(*NNode) = .fromOwnedSlice(new_nodes);
+                    try tmp_nodes.appendSlice(allocator, control_data.nodes);
+                    new_nodes = try tmp_nodes.toOwnedSlice(allocator);
+                }
+                // return new modular genome
+                return Genome.initModular(allocator, genome_id, new_traits, new_nodes, new_genes, control_data.modules);
             }
-            defer allocator.free(control_data.nodes);
-            // return new modular genome
-            return Genome.initModular(allocator, genome_id, new_traits, new_nodes, new_genes, control_data.modules);
         }
         return Genome.init(allocator, genome_id, new_traits, new_nodes, new_genes);
     }
@@ -2192,70 +2207,119 @@ pub const Genome = struct {
         // check whether parent's MIMO control genes should be inherited
         if ((self.control_genes != null and self.control_genes.?.len != 0) or (og.control_genes != null and og.control_genes.?.len != 0)) {
             // MIMO control genes found at least in one parent - append it to child if appropriate
-            var control_data = try self.mateModules(allocator, &child_nodes_map, og);
-            defer control_data.deinit(allocator);
-            if (control_data.nodes.len > 0) {
-                var tmp_nodes: std.ArrayList(*NNode) = .fromOwnedSlice(new_nodes);
-                try tmp_nodes.appendSlice(allocator, control_data.nodes);
-                new_nodes = try tmp_nodes.toOwnedSlice(allocator);
+            if (try self.mateModules(allocator, &child_nodes_map, og, new_traits)) |control_data| {
+                defer allocator.free(control_data.nodes);
+                if (control_data.nodes.len > 0) {
+                    // append extra IO nodes of MIMO genes not found in child
+                    var tmp_nodes: std.ArrayList(*NNode) = .fromOwnedSlice(new_nodes);
+                    try tmp_nodes.appendSlice(allocator, control_data.nodes);
+                    new_nodes = try tmp_nodes.toOwnedSlice(allocator);
+                }
+                // return new modular genome
+                return Genome.initModular(allocator, genome_id, new_traits, new_nodes, new_genes, control_data.modules);
             }
-            defer allocator.free(control_data.nodes);
-            // return new modular genome
-            return Genome.initModular(allocator, genome_id, new_traits, new_nodes, new_genes, control_data.modules);
         }
         return Genome.init(allocator, genome_id, new_traits, new_nodes, new_genes);
     }
 
-    fn mateModules(self: *Genome, allocator: std.mem.Allocator, child_nodes: *std.AutoHashMapUnmanaged(i64, *NNode), og: *Genome) !*ModuleMate {
-        var res = try ModuleMate.init(allocator);
-
+    /// Builds the modules (MIMO control genes) to be added to the child during crossover. If either parent has
+    /// modules with at least one IO node already inherited by the child, the child gets a copy of each such module,
+    /// re-linked to the child's own nodes, plus copies of any of the module's IO nodes it doesn't have yet.
+    /// Returns null if no modules intersect, in which case the child should be a plain (non-modular) Genome.
+    /// The returned `nodes` and `modules` (and everything they point to) are owned by the caller.
+    fn mateModules(self: *Genome, allocator: std.mem.Allocator, child_nodes: *std.AutoHashMapUnmanaged(i64, *NNode), og: *Genome, new_traits: []*Trait) !?ModuleMate {
+        // collect the parent modules (not copies) that intersect with the child nodes
         var parent_modules: std.ArrayList(*MIMOControlGene) = .empty;
+        defer parent_modules.deinit(allocator);
+        if (self.control_genes) |control_genes| try findModulesIntersection(allocator, child_nodes, control_genes, &parent_modules);
+        if (og.control_genes) |control_genes| try findModulesIntersection(allocator, child_nodes, control_genes, &parent_modules);
+        if (parent_modules.items.len == 0) return null;
+
+        // copy the IO nodes of included modules that the child doesn't have yet
         var extra_nodes: std.ArrayList(*NNode) = .empty;
-        if (self.control_genes != null) {
-            const current_genome_modules = try findModulesIntersection(allocator, child_nodes, self.control_genes.?);
-            defer allocator.free(current_genome_modules);
-
-            if (current_genome_modules.len > 0) {
-                try parent_modules.appendSlice(allocator, current_genome_modules);
+        errdefer {
+            for (extra_nodes.items) |n| {
+                _ = child_nodes.remove(n.id);
+                n.deinit(allocator);
             }
+            extra_nodes.deinit(allocator);
         }
-        if (og.control_genes != null) {
-            const out_genome_modules = try findModulesIntersection(allocator, child_nodes, og.control_genes.?);
-            defer allocator.free(out_genome_modules);
-            if (out_genome_modules.len > 0) {
-                try parent_modules.appendSlice(allocator, out_genome_modules);
-            }
-        }
-
-        if (parent_modules.items.len == 0) {
-            res.nodes = try extra_nodes.toOwnedSlice(allocator);
-            res.modules = try parent_modules.toOwnedSlice(allocator);
-            return res;
-        }
-
         for (parent_modules.items) |cg| {
             for (cg.io_nodes) |n| {
-                if (!child_nodes.contains(n.id)) {
-                    try extra_nodes.append(allocator, n);
-                }
+                if (child_nodes.contains(n.id)) continue;
+                const new_node = try NNode.initCopy(allocator, n, self.childTrait(n.trait, new_traits));
+                extra_nodes.append(allocator, new_node) catch |err| {
+                    new_node.deinit(allocator);
+                    return err;
+                };
+                try child_nodes.put(allocator, new_node.id, new_node);
             }
         }
 
-        res.nodes = try extra_nodes.toOwnedSlice(allocator);
-        res.modules = try parent_modules.toOwnedSlice(allocator);
-        return res;
+        // copy each module, linking its control node to the child's nodes
+        var modules: std.ArrayList(*MIMOControlGene) = .empty;
+        errdefer {
+            for (modules.items) |m| m.deinit(allocator);
+            modules.deinit(allocator);
+        }
+        for (parent_modules.items) |cg| {
+            const new_cg = try copyModuleForChild(allocator, cg, child_nodes, self.childTrait(cg.control_node.trait, new_traits));
+            modules.append(allocator, new_cg) catch |err| {
+                new_cg.deinit(allocator);
+                return err;
+            };
+        }
+
+        const nodes = try extra_nodes.toOwnedSlice(allocator);
+        errdefer allocator.free(nodes);
+        return .{
+            .nodes = nodes,
+            .modules = try modules.toOwnedSlice(allocator),
+        };
     }
 
-    fn findModulesIntersection(allocator: std.mem.Allocator, nodes: *std.AutoHashMapUnmanaged(i64, *NNode), genes: []*MIMOControlGene) ![]*MIMOControlGene {
-        var modules: std.ArrayList(*MIMOControlGene) = .empty;
-        for (genes) |cg| {
-            if (cg.hasIntersection(nodes)) {
-                // attempt copying the MIMOControlGene
-                const new_cg = try MIMOControlGene.initCopy(allocator, cg, try NNode.initCopy(allocator, cg.control_node, cg.control_node.trait));
-                try modules.append(allocator, new_cg);
-            }
+    /// Maps a parent's trait to the matching child trait (by trait id offset, as done for nodes in crossover).
+    fn childTrait(self: *Genome, t: ?*Trait, new_traits: []*Trait) ?*Trait {
+        const tr = t orelse return null;
+        if (self.traits.len == 0 or tr.id == null or self.traits[0].id == null) return null;
+        const offset = tr.id.? - self.traits[0].id.?;
+        if (offset < 0 or offset >= @as(i64, @intCast(new_traits.len))) return null;
+        return new_traits[@as(usize, @intCast(offset))];
+    }
+
+    /// Copies a MIMO control gene, re-linking its control node to the matching nodes in `child_nodes`.
+    fn copyModuleForChild(allocator: std.mem.Allocator, cg: *MIMOControlGene, child_nodes: *std.AutoHashMapUnmanaged(i64, *NNode), child_trait: ?*Trait) !*MIMOControlGene {
+        const control_node = cg.control_node;
+        const node_copy = try NNode.initCopy(allocator, control_node, child_trait);
+        errdefer {
+            for (node_copy.incoming.items) |l| l.deinit(allocator);
+            for (node_copy.outgoing.items) |l| l.deinit(allocator);
+            node_copy.deinit(allocator);
         }
-        return modules.toOwnedSlice(allocator);
+        for (control_node.incoming.items) |l| {
+            const in_node = child_nodes.get(l.in_node.?.id) orelse return GenomeError.IncomingNodeNotFound;
+            const new_link = try Link.initCopy(allocator, l, in_node, node_copy);
+            node_copy.incoming.append(allocator, new_link) catch |err| {
+                new_link.deinit(allocator);
+                return err;
+            };
+        }
+        for (control_node.outgoing.items) |l| {
+            const out_node = child_nodes.get(l.out_node.?.id) orelse return GenomeError.OutgoingNodeNotFound;
+            const new_link = try Link.initCopy(allocator, l, node_copy, out_node);
+            node_copy.outgoing.append(allocator, new_link) catch |err| {
+                new_link.deinit(allocator);
+                return err;
+            };
+        }
+        return MIMOControlGene.initCopy(allocator, cg, node_copy);
+    }
+
+    /// Appends the MIMO control genes whose IO nodes intersect with `nodes` to `out` (no copies are made).
+    fn findModulesIntersection(allocator: std.mem.Allocator, nodes: *std.AutoHashMapUnmanaged(i64, *NNode), genes: []*MIMOControlGene, out: *std.ArrayList(*MIMOControlGene)) !void {
+        for (genes) |cg| {
+            if (cg.hasIntersection(nodes)) try out.append(allocator, cg);
+        }
     }
 
     pub fn mateTraits(self: *Genome, allocator: std.mem.Allocator, og: *Genome) ![]*Trait {
@@ -2445,22 +2509,10 @@ pub const Genome = struct {
     }
 };
 
+/// The modules (and their extra IO nodes) inherited by a child Genome during crossover.
 pub const ModuleMate = struct {
     nodes: []*NNode,
     modules: []*MIMOControlGene,
-
-    pub fn init(allocator: std.mem.Allocator) !*ModuleMate {
-        const self = try allocator.create(ModuleMate);
-        self.* = .{
-            .nodes = undefined,
-            .modules = undefined,
-        };
-        return self;
-    }
-
-    pub fn deinit(self: *ModuleMate, allocator: std.mem.Allocator) void {
-        allocator.destroy(self);
-    }
 };
 
 // test helper funcs
@@ -3308,4 +3360,91 @@ test "Genome mate singlepoint module" {
     try std.testing.expectEqual(@as(usize, 7), genome_child.nodes.len);
     try std.testing.expectEqual(@as(usize, 3), genome_child.traits.len);
     try std.testing.expectEqual(@as(usize, 1), genome_child.control_genes.?.len);
+}
+
+// Regression test for audit bug #11: inserting before the first element used to
+// underflow the `usize` split-index loop.
+test "Genome node insert at front and middle (regression #11)" {
+    const allocator = std.testing.allocator;
+    var nodes = try allocator.alloc(*NNode, 1);
+    nodes[0] = try NNode.init(allocator, 5, .hidden);
+    defer {
+        for (nodes) |n| n.deinit(allocator);
+        allocator.free(nodes);
+    }
+    nodes = try Genome.nodeInsert(allocator, nodes, try NNode.init(allocator, 3, .hidden));
+    nodes = try Genome.nodeInsert(allocator, nodes, try NNode.init(allocator, 1, .hidden));
+    nodes = try Genome.nodeInsert(allocator, nodes, try NNode.init(allocator, 4, .hidden));
+
+    const expected = [_]i64{ 1, 3, 4, 5 };
+    try std.testing.expectEqual(expected.len, nodes.len);
+    for (nodes, expected) |n, id| try std.testing.expectEqual(id, n.id);
+}
+
+// Regression test for audit bug #11: same underflow in `geneInsert`.
+test "Genome gene insert at front (regression #11)" {
+    const allocator = std.testing.allocator;
+    var gnome = try buildTestGenome(allocator, 1);
+    defer gnome.deinit(allocator);
+    const first_innov = gnome.genes[0].innovation_num;
+    const new_gene = try Gene.initConnectionGene(allocator, try Link.initWithTrait(allocator, gnome.traits[2], 5.5, gnome.nodes[2], gnome.nodes[3], false), first_innov - 1, 0, false);
+    gnome.genes = try Genome.geneInsert(allocator, gnome.genes, new_gene);
+
+    try std.testing.expectEqual(@as(usize, 4), gnome.genes.len);
+    try std.testing.expectEqual(first_innov - 1, gnome.genes[0].innovation_num);
+    for (gnome.genes[1..], 0..) |gn, i| {
+        try std.testing.expect(gn.innovation_num > gnome.genes[i].innovation_num);
+    }
+}
+
+// Regression test for audit bug #16: the child's MIMO control gene must be linked to the
+// child's own copies of the module IO nodes (goNEAT shares the parent's gene; Zig copies and re-links).
+test "Genome mate modules re-links control gene to child nodes (regression #16)" {
+    const allocator = std.testing.allocator;
+    var gnome1 = try buildTestGenome(allocator, 1);
+    defer gnome1.deinit(allocator);
+    var gnome2 = try buildTestModularGenome(allocator, 2);
+    defer gnome2.deinit(allocator);
+
+    var prng = std.Random.DefaultPrng.init(42);
+    const rand = prng.random();
+
+    var child = try gnome1.mateMultipoint(allocator, rand, gnome2, 3, 1.0, 2.3);
+    defer child.deinit(allocator);
+
+    try std.testing.expectEqual(@as(usize, 1), child.control_genes.?.len);
+    const cg = child.control_genes.?[0];
+    try std.testing.expect(cg != gnome2.control_genes.?[0]);
+    try std.testing.expectEqual(@as(usize, 2), cg.control_node.incoming.items.len);
+    try std.testing.expectEqual(@as(usize, 1), cg.control_node.outgoing.items.len);
+    try std.testing.expectEqual(@as(usize, 3), cg.io_nodes.len);
+    // every IO node of the child's module is one of the child's own nodes (not the parent's)
+    for (cg.io_nodes) |io_node| {
+        var found = false;
+        for (child.nodes) |n| {
+            if (n == io_node) found = true;
+        }
+        try std.testing.expect(found);
+        for (gnome2.nodes) |n| try std.testing.expect(n != io_node);
+    }
+}
+
+// Regression test for audit bug #16: when no module IO node is inherited, the child is a plain genome
+// (goNEAT returns NewGenome when mateModules finds no intersecting modules).
+test "Genome mate modules without intersection gives plain genome (regression #16)" {
+    const allocator = std.testing.allocator;
+    var gnome1 = try buildTestGenome(allocator, 1);
+    defer gnome1.deinit(allocator);
+    var gnome2 = try buildTestModularGenome(allocator, 2);
+    defer gnome2.deinit(allocator);
+
+    var prng = std.Random.DefaultPrng.init(42);
+    const rand = prng.random();
+
+    // parent 1 (non-modular) is fitter, so parent 2's excess genes (and module IO nodes) are not inherited
+    var child = try gnome1.mateMultipoint(allocator, rand, gnome2, 3, 2.3, 1.0);
+    defer child.deinit(allocator);
+
+    try std.testing.expect(child.control_genes == null);
+    try std.testing.expectEqual(@as(usize, 4), child.nodes.len);
 }

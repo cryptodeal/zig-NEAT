@@ -79,6 +79,10 @@ pub const EvolvableSubstrate = struct {
         const first_hidden: usize = first_output + self.layout.outputCount();
 
         var links: std.ArrayList(*FastNetworkLink) = .empty;
+        errdefer {
+            for (links.items) |l| l.deinit(allocator);
+            links.deinit(allocator);
+        }
         // The map to hold already created connections
         var conn_map: std.StringHashMapUnmanaged(*FastNetworkLink) = .empty;
         defer {
@@ -216,6 +220,12 @@ pub const EvolvableSubstrate = struct {
                 // hidden/output nodes - defined activation
                 activations[i] = self.nodes_activation;
             }
+        }
+
+        if (total_neuron_count == 0 or links.items.len == 0 or activations.len != total_neuron_count) {
+            std.log.debug("failed to create network solver: links [{d}], nodes [{d}], activations [{d}]\n", .{ links.items.len, total_neuron_count, activations.len });
+            allocator.free(activations);
+            return error.FailedToCreateNetworkSolver;
         }
 
         // create fast network solver

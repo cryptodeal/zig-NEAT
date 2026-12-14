@@ -208,7 +208,7 @@ pub const FastModularNetworkSolver = struct {
     /// Propagates activation wave through all network nodes provided number of steps in forward direction.
     /// Returns true if activation wave passed from all inputs to the outputs.
     pub fn forwardSteps(self: *FastModularNetworkSolver, allocator: std.mem.Allocator, steps: usize) !bool {
-        var res: bool = undefined;
+        var res = false;
         var i: usize = 0;
         while (i < steps) : (i += 1) {
             res = try self.forwardStep(allocator, 0);
@@ -333,19 +333,21 @@ pub const FastModularNetworkSolver = struct {
                 // append BIAS value if need be
                 signal += self.bias_list.?[i];
             }
-            self.neuron_signals_processing[i] = try NodeActivationType.activateByType(signal, undefined, self.activation_functions[i]);
+            self.neuron_signals_processing[i] = try NodeActivationType.activateByType(signal, null, self.activation_functions[i]);
         }
 
         // pass signals through each module (activation function with more than one input or output)
-        for (self.modules.?) |module| {
-            var inputs = try allocator.alloc(f64, module.input_idxs.len);
-            defer allocator.free(inputs);
-            for (module.input_idxs, 0..) |inIndex, idx| {
-                inputs[idx] = self.neuron_signals_processing[inIndex];
-            }
-            const outputs = try NodeActivationType.activateModuleByType(inputs, undefined, module.activation_type);
-            for (module.output_idxs, 0..) |outIndex, idx| {
-                self.neuron_signals_processing[outIndex] = outputs[idx];
+        if (self.modules) |modules| {
+            for (modules) |module| {
+                var inputs = try allocator.alloc(f64, module.input_idxs.len);
+                defer allocator.free(inputs);
+                for (module.input_idxs, 0..) |inIndex, idx| {
+                    inputs[idx] = self.neuron_signals_processing[inIndex];
+                }
+                const outputs = try NodeActivationType.activateModuleByType(inputs, null, module.activation_type);
+                for (module.output_idxs, 0..) |outIndex, idx| {
+                    self.neuron_signals_processing[outIndex] = outputs[idx];
+                }
             }
         }
 
@@ -658,4 +660,32 @@ test "FastModularNetworkSolver link count" {
     var fmm = try n.fastNetworkSolver(allocator);
     defer fmm.deinit(allocator);
     try std.testing.expectEqual(@as(usize, 9), fmm.linkCount());
+}
+
+// Regression test for audit bug #12: `forwardStep` unwrapped `modules` with `.?`, which
+// panicked for networks without modules. Also checks that zero forward steps returns false
+// instead of an undefined value.
+test "FastModularNetworkSolver without modules (regression #12)" {
+    const allocator = std.testing.allocator;
+    // 0 bias, 1 input (idx 0), 1 output (idx 1), single link 0 -> 1 with weight 2
+    const activation_fns = try allocator.alloc(NodeActivationType, 2);
+    activation_fns[0] = .null;
+    activation_fns[1] = .linear;
+    const cxns = try allocator.alloc(*FastNetworkLink, 1);
+    cxns[0] = try FastNetworkLink.init(allocator, 0, 1, 2.0);
+    var fmm = try FastModularNetworkSolver.init(allocator, 0, 1, 1, 2, activation_fns, cxns, null, null);
+    defer fmm.deinit(allocator);
+
+    try std.testing.expect(!(try fmm.forwardSteps(allocator, 0)));
+
+    var inputs = [_]f64{3.0};
+    try fmm.loadSensors(&inputs);
+    try std.testing.expect(try fmm.forwardSteps(allocator, 1));
+
+    const outs = try fmm.readOutputs(allocator);
+    defer allocator.free(outs);
+    try std.testing.expectApproxEqAbs(@as(f64, 6.0), outs[0], 1e-12);
+
+    // relax path (non-zero signal delta) must also work without modules
+    try std.testing.expect(try fmm.relax(allocator, 5, 0.01));
 }

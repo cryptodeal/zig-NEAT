@@ -95,14 +95,13 @@ fn parseVisualObjectConfig(allocator: std.mem.Allocator, config: []const u8) ![]
 
 test "parse VisualObject config" {
     const allocator = std.testing.allocator;
-    const Resource = struct { config: []const u8, expected: [4]f64 };
-    const resources = [_]Resource{
+
+    inline for ([_]struct { config: []const u8, expected: [4]f64 }{
         .{ .config = ". o\n. o", .expected = [4]f64{ 0, 1, 0, 1 } },
         .{ .config = "o .\n. o", .expected = [4]f64{ 1, 0, 0, 1 } },
         .{ .config = "o .\n. .", .expected = [4]f64{ 1, 0, 0, 0 } },
         .{ .config = ". .\n. .", .expected = [4]f64{ 0, 0, 0, 0 } },
-    };
-    for (resources) |res| {
+    }) |res| {
         const data = try parseVisualObjectConfig(allocator, res.config);
         defer allocator.free(data);
         try std.testing.expectEqualSlices(f64, &res.expected, data);
