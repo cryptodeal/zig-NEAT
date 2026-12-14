@@ -130,10 +130,10 @@ pub const Options = struct {
     num_generations: usize = 0,
 
     /// Specifies the epoch's exectuor type to apply.
-    epoch_executor_type: EpochExecutorType = undefined,
+    epoch_executor_type: EpochExecutorType = .sequential,
     /// Specifies the method used for genome compatability
     /// test (linear, fast - better for large genomes).
-    gen_compat_method: GenomeCompatibilityMethod = undefined,
+    gen_compat_method: GenomeCompatibilityMethod = .fast,
 
     /// Neuron nodes activation function list to choose from.
     node_activators: []NodeActivationType = &.{},
