@@ -45,7 +45,7 @@ const XorGenerationEvaluator = struct {
             std.log.debug("Winner organism fitness: {d}\n", .{org.fitness});
             // std.log.debug("Winner organism fitness: {d}\n", .{org.fitness});
 
-            const depth = try org.phenotype.?.maxActivationDepthCapped(0);
+            const depth = try (try org.getPhenotype(allocator)).maxActivationDepthCapped(0);
             std.log.debug("Activation depth of the winner: {d}\n", .{depth});
             // std.log.debug("Activation depth of the winner: {d}\n", .{depth});
 
@@ -64,7 +64,7 @@ const XorGenerationEvaluator = struct {
         };
 
         // The max depth of the network to be activated
-        const net_depth = try organism.phenotype.?.maxActivationDepthCapped(0);
+        const net_depth = try (try organism.getPhenotype(allocator)).maxActivationDepthCapped(0);
         if (net_depth == 0) {
             std.log.err("Network depth: {d} for organism: {d}\n", .{ net_depth, organism.genotype.id });
             // logger.err("Network depth: {d} for organism: {d}\n", .{ net_depth, organism.genotype.id }, @src());
@@ -80,19 +80,19 @@ const XorGenerationEvaluator = struct {
         var count: usize = 0;
         while (count < 4) : (count += 1) {
             var input = in[count];
-            organism.phenotype.?.loadSensors(&input);
+            (try organism.getPhenotype(allocator)).loadSensors(&input);
 
             // Use depth to ensure full relaxation
-            success = organism.phenotype.?.forwardSteps(allocator, net_depth) catch {
+            success = (try organism.getPhenotype(allocator)).forwardSteps(allocator, net_depth) catch {
                 std.log.err("Failed to activate network at call to `forwardSteps`\n", .{});
                 // logger.err("Failed to activate network at call to `forwardSteps`\n", .{}, @src());
                 return false;
             };
 
-            out[count] = organism.phenotype.?.outputs[0].activation;
+            out[count] = (try organism.getPhenotype(allocator)).outputs[0].activation;
 
             // Flush network for subsequent use
-            _ = try organism.phenotype.?.flush();
+            _ = try (try organism.getPhenotype(allocator)).flush();
         }
 
         if (success) {

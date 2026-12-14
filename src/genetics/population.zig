@@ -1,4 +1,5 @@
 const std = @import("std");
+const NodeActivationType = @import("../math/activations.zig").NodeActivationType;
 
 const Species = @import("species.zig").Species;
 const createFirstSpecies = @import("species.zig").createFirstSpecies;
@@ -84,7 +85,7 @@ pub const Population = struct {
         var self = try Population.rawInit(allocator);
         var count: usize = 0;
         while (count < opts.pop_size) : (count += 1) {
-            const gen = try Genome.initRand(allocator, rand, @as(i64, @intCast(count)), @as(i64, @intCast(in)), @as(i64, @intCast(out)), rand.intRangeLessThan(i64, 0, @as(i64, @intCast(max_hidden))), @as(i64, @intCast(max_hidden)), recurrent, link_prob);
+            const gen = try Genome.initRand(allocator, rand, @as(i64, @intCast(count)), @as(i64, @intCast(in)), @as(i64, @intCast(out)), rand.intRangeLessThan(i64, 0, @as(i64, @intCast(max_hidden))), @as(i64, @intCast(max_hidden)), recurrent, link_prob, opts);
             const org = try Organism.init(allocator, 0.0, gen, 1);
             try self.organisms.append(allocator, org);
         }
@@ -488,7 +489,11 @@ test "Population init random" {
     var prng = std.Random.DefaultPrng.init(42);
     const rand = prng.random();
     // configuration
+    var activators = [_]NodeActivationType{.sigmoid_steepened};
+    var activators_prob = [_]f64{1.0};
     var options = Options{
+        .node_activators = &activators,
+        .node_activators_prob = &activators_prob,
         .compat_threshold = 0.5,
         .pop_size = 10,
     };
@@ -504,7 +509,8 @@ test "Population init random" {
         try std.testing.expect(org.genotype.genes.len > 0);
         try std.testing.expect(org.genotype.nodes.len > 0);
         try std.testing.expect(org.genotype.traits.len > 0);
-        try std.testing.expect(org.phenotype != null);
+        // the phenotype is built lazily on first access
+        try std.testing.expect((try org.getPhenotype(allocator)) == org.genotype.phenotype.?);
     }
 }
 
@@ -521,12 +527,16 @@ test "Population init" {
     const rand = prng.random();
 
     // configuration
+    var activators = [_]NodeActivationType{.sigmoid_steepened};
+    var activators_prob = [_]f64{1.0};
     var options = Options{
+        .node_activators = &activators,
+        .node_activators_prob = &activators_prob,
         .compat_threshold = 0.5,
         .pop_size = 10,
     };
 
-    var gen = try Genome.initRand(allocator, rand, 1, in, out, n, nmax, false, link_prob);
+    var gen = try Genome.initRand(allocator, rand, 1, in, out, n, nmax, false, link_prob, &options);
     defer gen.deinit(allocator);
     var pop = try Population.init(allocator, rand, gen, &options);
     defer pop.deinit(allocator);
@@ -576,4 +586,28 @@ test "Population giveBabiesToTheBest distributes stolen blocks (regression #1)" 
     var total_after: i64 = 0;
     for (sorted) |sp| total_after += sp.expected_offspring;
     try std.testing.expectEqual(total_before, total_after);
+}
+
+test "Population verify" {
+    const allocator = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(42);
+    const rand = prng.random();
+
+    var activators = [_]NodeActivationType{.sigmoid_steepened};
+    var activators_prob = [_]f64{1.0};
+    var options = Options{
+        .node_activators = &activators,
+        .node_activators_prob = &activators_prob,
+        .compat_threshold = 0.5,
+        .pop_size = 2,
+    };
+
+    // first create population (goNEAT reads two copies of the test genome from plain text)
+    var gen = try @import("genome.zig").buildTestGenome(allocator, 1);
+    defer gen.deinit(allocator);
+    var pop = try Population.init(allocator, rand, gen, &options);
+    defer pop.deinit(allocator);
+
+    // then verify created
+    try std.testing.expect(try pop.verify());
 }

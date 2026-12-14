@@ -36,12 +36,8 @@ pub const RetinaGenerationEvaluator = struct {
     /// The flag to indicate if Link Expression Output should be enabled in CPPN
     use_leo: bool,
 
-    best_fitness: f64 = 0,
-
     /// evaluates a population of organisms and prints their performance on the retina experiment
     pub fn generationEvaluate(self: *RetinaGenerationEvaluator, allocator: std.mem.Allocator, io: std.Io, _: std.Random, opts: *Options, pop: *Population, epoch: *Generation) !void {
-        std.log.debug("best fitness: {d}\n", .{self.best_fitness});
-
         // Evaluate each organism on a test
         var max_population_fitness: f64 = 0.0;
         var best_link_count: usize = 0;
@@ -54,30 +50,17 @@ pub const RetinaGenerationEvaluator = struct {
         }
 
         for (pop.organisms.items) |org| {
-            const res = self.orgEval(allocator, opts, org) catch |err| {
-                std.log.debug("failed to evaluate organism: {any}\n", .{err});
-                org.fitness = -1;
-                continue;
-            };
+            // Like goNEAT, abort the generation if any organism fails to evaluate.
+            const res = try self.orgEval(allocator, opts, org);
             const is_winner = res.is_winner;
             var solver = res.solver;
 
             if (org.fitness > max_population_fitness) {
                 max_population_fitness = org.fitness;
-                best_link_count = @intCast(org.phenotype.?.linkCount());
-                best_node_count = @intCast(org.phenotype.?.nodeCount());
+                best_link_count = @intCast((try org.getPhenotype(allocator)).linkCount());
+                best_node_count = @intCast((try org.getPhenotype(allocator)).nodeCount());
                 if (best_substrate_solver) |bss| {
                     bss.deinit(allocator);
-                }
-                if (org.fitness > self.best_fitness) {
-                    self.best_fitness = org.fitness;
-                    std.log.debug("New best fitness: {d}\n", .{org.fitness});
-                    var file_name: std.ArrayList(u8) = .empty;
-                    try file_name.print(allocator, "out/best_genome_fitness_{d:.5}.json", .{org.fitness});
-                    const path: []const u8 = try file_name.toOwnedSlice(allocator);
-                    defer allocator.free(path);
-                    try org.genotype.toJson(io, path);
-                    std.log.debug("Saved best genome to {s}\n", .{path});
                 }
                 best_substrate_solver = solver;
             } else {
@@ -107,13 +90,22 @@ pub const RetinaGenerationEvaluator = struct {
             var org = epoch.champion.?;
             std.log.debug("Winner organism fitness: {d}\n", .{org.fitness});
 
-            const depth = try org.phenotype.?.maxActivationDepthCapped(0);
+            const depth = try (try org.getPhenotype(allocator)).maxActivationDepthCapped(0);
             std.log.debug("Activation depth of the winner: {d}\n", .{depth});
+
+            // Dump the winner organism's genome (goNEAT writes it as plain text; zig-NEAT uses JSON)
+            const path = try std.fmt.allocPrint(allocator, "out/retina_cppn_winner_trial{d}_gen{d}.json", .{ epoch.trial_id, epoch.id });
+            defer allocator.free(path);
+            if (org.genotype.toJson(io, path)) {
+                std.log.info("Generation #{d} winner's genome dumped to: {s}\n", .{ epoch.id, path });
+            } else |err| {
+                std.log.err("Failed to dump winner organism's genome, reason: {any}\n", .{err});
+            }
         } else if (epoch.id < opts.num_generations - 1) {
             const species_count = pop.species.items.len;
             // adjust species count by keeping it constant
             adjustSpeciesNumber(species_count, epoch.id, self.compat_adjust_freq, self.num_species_target, opts);
-            std.log.debug("{d} species -> {d} organisms [compatibility threshold: {d:.1}, target: {d}]\nbest CPNN organism [fitness: {d:.2}, links: {d}, nodes: {d}], best solver [links: {d}, nodes: {d}]", .{ species_count, pop.organisms.items.len, opts.compat_threshold, self.num_species_target, max_population_fitness, best_link_count, best_node_count, best_substrate_solver.?.linkCount(), best_substrate_solver.?.nodeCount() });
+            std.log.debug("{d} species -> {d} organisms [compatibility threshold: {d:.1}, target: {d}]\nbest CPNN organism [fitness: {d:.2}, links: {d}, nodes: {d}], best solver [links: {d}, nodes: {d}]", .{ species_count, pop.organisms.items.len, opts.compat_threshold, self.num_species_target, max_population_fitness, best_link_count, best_node_count, if (best_substrate_solver) |bss| bss.linkCount() else 0, if (best_substrate_solver) |bss| bss.nodeCount() else 0 });
         }
     }
 
@@ -123,7 +115,7 @@ pub const RetinaGenerationEvaluator = struct {
     };
 
     fn orgEval(self: *RetinaGenerationEvaluator, allocator: std.mem.Allocator, opts: *Options, organism: *Organism) !OrgEvalRes {
-        var cppn_solver = Solver.init(try organism.phenotype.?.getSolver(allocator));
+        var cppn_solver = Solver.init(try (try organism.getPhenotype(allocator)).getSolver(allocator));
 
         // create substrate layout
         const input_count = self.env.input_size * 2; // left + right pixels of visual object
@@ -182,7 +174,7 @@ pub const RetinaGenerationEvaluator = struct {
     fn evalNetwork(self: *RetinaGenerationEvaluator, allocator: std.mem.Allocator, solver: Solver, left_object: *VisualObject, right_object: *VisualObject) !f64 {
         _ = self;
         // flush current network state
-        _ = solver.flush() catch return -1;
+        _ = try solver.flush();
 
         // Create input by joining data from left and right visual objects
         var inputs: std.ArrayList(f64) = .empty;
@@ -191,21 +183,19 @@ pub const RetinaGenerationEvaluator = struct {
         try inputs.appendSlice(allocator, right_object.data);
 
         // run evaluation
-        var loss = std.math.floatMax(f64);
-        solver.loadSensors(inputs.items) catch return loss;
+        try solver.loadSensors(inputs.items);
 
         // Propagate activation
-        const relaxed = solver.recursiveSteps(allocator) catch return loss;
+        const relaxed = try solver.recursiveSteps(allocator);
         if (!relaxed) {
             std.log.debug("failed to relax network solver of the ES substrate\n", .{});
-            return loss;
+            return error.FailedToRelaxNetwork;
         }
 
         // get outputs and evaluate against ground truth
         const outs = try solver.readOutputs(allocator);
         defer allocator.free(outs);
-        loss = try evalPredictions(allocator, outs, left_object, right_object);
-        return loss;
+        return evalPredictions(allocator, outs, left_object, right_object);
     }
 };
 
@@ -237,7 +227,7 @@ fn evalPredictions(allocator: std.mem.Allocator, predictions: []f64, left_obj: *
     // Find loss as a Euclidean distance between outputs and ground truth
     const loss = (norm_predictions[0] - targets[0]) * (norm_predictions[0] - targets[0]) + (norm_predictions[1] - targets[1]) * (norm_predictions[1] - targets[1]);
     const flag: []const u8 = if (loss != 0) "-" else "match";
-    std.log.info("[{d:.2}, {d:.2}] -> [{d:.2}, {d:.2}] '{s}'", .{ targets[0], targets[1], norm_predictions[0], norm_predictions[1], flag });
+    std.log.debug("[{d:.2}, {d:.2}] -> [{d:.2}, {d:.2}] '{s}'", .{ targets[0], targets[1], norm_predictions[0], norm_predictions[1], flag });
     // logger.debug("[{d:.2}, {d:.2}] -> [{d:.2}, {d:.2}] '{s}'", .{ targets[0], targets[1], norm_predictions[0], norm_predictions[1], flag }, @src());
     return loss;
 }

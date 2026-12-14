@@ -407,3 +407,34 @@ test "load ESHyperNEATContext from JSON" {
     try std.testing.expectEqual(@as(f64, 0.3), opts.es_hyperneat_ctx.?.banding_threshold);
     try std.testing.expectEqual(@as(usize, 1), opts.es_hyperneat_ctx.?.es_iterations);
 }
+
+test "Options randomNodeActivationType with no activators" {
+    var prng = std.Random.DefaultPrng.init(std.testing.random_seed);
+    var opts = Options{ .compat_threshold = 0.5, .pop_size = 10, .node_activators = &.{}, .node_activators_prob = &.{} };
+    try std.testing.expectError(error.NoActivatorsRegistered, opts.randomNodeActivationType(prng.random()));
+}
+
+test "Options randomNodeActivationType with activators/probabilities mismatch" {
+    var prng = std.Random.DefaultPrng.init(std.testing.random_seed);
+    var activators = [_]NodeActivationType{ .sigmoid_approximation, .sigmoid_bipolar };
+    var activators_prob = [_]f64{0.5};
+    var opts = Options{ .node_activators = &activators, .node_activators_prob = &activators_prob };
+    try std.testing.expectError(error.ActivatorsProbabilitiesNumberMismatch, opts.randomNodeActivationType(prng.random()));
+}
+
+test "Options randomNodeActivationType with single value" {
+    var prng = std.Random.DefaultPrng.init(std.testing.random_seed);
+    var activators = [_]NodeActivationType{.gaussian_bipolar};
+    var activators_prob = [_]f64{1.0};
+    var opts = Options{ .node_activators = &activators, .node_activators_prob = &activators_prob };
+    try std.testing.expectEqual(NodeActivationType.gaussian_bipolar, try opts.randomNodeActivationType(prng.random()));
+}
+
+test "Options randomNodeActivationType" {
+    var prng = std.Random.DefaultPrng.init(std.testing.random_seed);
+    var activators = [_]NodeActivationType{ .sigmoid_approximation, .sigmoid_bipolar };
+    var activators_prob = [_]f64{ 0.5, 0.5 };
+    var opts = Options{ .node_activators = &activators, .node_activators_prob = &activators_prob };
+    const activator = try opts.randomNodeActivationType(prng.random());
+    try std.testing.expect(activator == .sigmoid_approximation or activator == .sigmoid_bipolar);
+}

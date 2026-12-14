@@ -996,3 +996,20 @@ test "Network without control nodes (regression #3, #4)" {
     try std.testing.expectEqual(@as(i64, 3), try net.maxActivationDepth(allocator, rand));
     for (net.all_nodes) |n| try std.testing.expect(!n.visited);
 }
+
+test "Network is recurrent" {
+    const allocator = std.testing.allocator;
+    var net = try buildNetwork(allocator);
+    defer net.deinit(allocator);
+
+    const nodes = net.all_nodes;
+    var visited: i64 = 0; // the count of times the node was visited
+    try std.testing.expect(!net.isRecurrent(nodes[0], nodes[7], &visited, 32));
+    try std.testing.expectEqual(@as(i64, 1), visited);
+
+    // Introduce recurrence
+    visited = 0;
+    _ = try nodes[4].addIncoming(allocator, nodes[7], 3.0);
+    try std.testing.expect(net.isRecurrent(nodes[5], nodes[7], &visited, 32));
+    try std.testing.expectEqual(@as(i64, 5), visited);
+}

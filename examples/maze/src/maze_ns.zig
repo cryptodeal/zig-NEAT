@@ -135,7 +135,7 @@ pub const MazeNsGenerationEvaluator = struct {
             var org: *Organism = epoch.champion.?;
             std.log.debug("Winner organism fitness: {d}\n", .{org.fitness});
 
-            const depth = try org.phenotype.?.maxActivationDepthCapped(0);
+            const depth = try (try org.getPhenotype(allocator)).maxActivationDepthCapped(0);
             std.log.debug("Activation depth of the winner: {d}\n", .{depth});
         } else if (epoch.id < opts.num_generations - 1) {
             // adjust archive settings

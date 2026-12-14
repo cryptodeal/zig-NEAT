@@ -64,6 +64,21 @@ pub fn epochExecutorForCtx(allocator: std.mem.Allocator, ctx: *Options) !EpochEx
     };
 }
 
+test "epochExecutorForCtx" {
+    const allocator = std.testing.allocator;
+    for ([_]EpochExecutorType{ .sequential, .parallel }) |tc| {
+        var options = Options{ .epoch_executor_type = tc };
+        const executor = try epochExecutorForCtx(allocator, &options);
+        defer executor.deinit(allocator);
+        switch (tc) {
+            .sequential => try std.testing.expect(executor == .sequential),
+            .parallel => try std.testing.expect(executor == .parallel),
+        }
+    }
+}
+
 test {
     _ = @import("experiment.zig");
+    _ = @import("generation.zig");
+    _ = @import("trial.zig");
 }

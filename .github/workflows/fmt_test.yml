@@ -21,6 +21,7 @@ jobs:
           version: 0.17.1
       - run: zig fmt --check src/*.zig
   deploy:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     permissions:
       pages: write
       id-token: write

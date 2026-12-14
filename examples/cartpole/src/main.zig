@@ -28,8 +28,8 @@ const CartPoleGenerationEvaluator = struct {
         // evaluate each organism on a test
         for (pop.organisms.items) |org| {
             const res = try self.orgEval(allocator, rand, org);
-            std.log.debug("Organism: {d}\tComplexity: {d}\tFitness: {d}", .{ org.genotype.id, org.phenotype.?.complexity(), org.fitness });
-            // logger.debug("Organism: {d}\tComplexity: {d}\tFitness: {d}", .{ org.genotype.id, org.phenotype.?.complexity(), org.fitness }, @src());
+            std.log.debug("Organism: {d}\tComplexity: {d}\tFitness: {d}", .{ org.genotype.id, (try org.getPhenotype(allocator)).complexity(), org.fitness });
+            // logger.debug("Organism: {d}\tComplexity: {d}\tFitness: {d}", .{ org.genotype.id, (try org.getPhenotype(allocator)).complexity(), org.fitness }, @src());
 
             if (res and (epoch.champion == null or org.fitness > epoch.champion.?.fitness)) {
                 epoch.solved = true;
@@ -50,7 +50,7 @@ const CartPoleGenerationEvaluator = struct {
             var org: *Organism = epoch.champion.?;
             std.log.debug("Winner organism fitness: {d}\n", .{org.fitness});
 
-            const depth = try org.phenotype.?.maxActivationDepthCapped(0);
+            const depth = try (try org.getPhenotype(allocator)).maxActivationDepthCapped(0);
             std.log.debug("Activation depth of the winner: {d}\n", .{depth});
 
             // TODO: write winner's genome to file (not implemented yet)
@@ -59,7 +59,7 @@ const CartPoleGenerationEvaluator = struct {
 
     fn orgEval(self: *CartPoleGenerationEvaluator, allocator: std.mem.Allocator, rand: std.Random, org: *Organism) !bool {
         // Try to balance a pole now
-        const fitness = self.runCart(allocator, rand, org.phenotype.?) catch return false;
+        const fitness = self.runCart(allocator, rand, (try org.getPhenotype(allocator))) catch return false;
         org.fitness = @as(f64, @floatFromInt(fitness));
 
         // Decide if it's a winner

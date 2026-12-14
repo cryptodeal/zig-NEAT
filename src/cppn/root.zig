@@ -182,7 +182,23 @@ test "Solver from Genome file" {
     const outs = try queryCPPN(allocator, &coords, solver);
     defer allocator.free(outs);
     try std.testing.expectEqual(@as(usize, 1), outs.len);
-    try std.testing.expectApproxEqAbs(@as(f64, 1e-16), outs[0], @as(f64, 0.4864161653290716));
+    try std.testing.expectApproxEqAbs(@as(f64, 0.4864161653290716), outs[0], 1e-16);
+}
+
+test "Solver from Genome file with LEO" {
+    const allocator = std.testing.allocator;
+    var solver = try fastSolverGenomeFromFile(allocator, std.testing.io, "data/test_cppn_hyperneat_leo_genome.json");
+    defer solver.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 9), solver.nodeCount());
+    try std.testing.expectEqual(@as(usize, 11), solver.linkCount());
+
+    // test query
+    var coords = [_]f64{ 0, 0, 0.5, 0.5 };
+    const outs = try queryCPPN(allocator, &coords, solver);
+    defer allocator.free(outs);
+    try std.testing.expectEqual(@as(usize, 2), outs.len);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.4117980729033359), outs[0], 1e-16);
+    try std.testing.expectEqual(@as(f64, 1.0), outs[1]);
 }
 
 test {

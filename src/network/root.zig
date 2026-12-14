@@ -108,6 +108,68 @@ pub fn activateModule(allocator: std.mem.Allocator, module: *NNode) !void {
     }
 }
 
+test "nodeTypeName" {
+    try std.testing.expectEqualStrings("NEURON", nodeTypeName(.neuron));
+    try std.testing.expectEqualStrings("SENSOR", nodeTypeName(.sensor));
+}
+
+test "neuronTypeName" {
+    try std.testing.expectEqualStrings("HIDN", neuronTypeName(.hidden));
+    try std.testing.expectEqualStrings("INPT", neuronTypeName(.input));
+    try std.testing.expectEqualStrings("OUTP", neuronTypeName(.output));
+    try std.testing.expectEqualStrings("BIAS", neuronTypeName(.bias));
+}
+
+test "neuronTypeByName" {
+    try std.testing.expectEqual(NodeNeuronType.hidden, neuronTypeByName("HIDN"));
+    try std.testing.expectEqual(NodeNeuronType.input, neuronTypeByName("INPT"));
+    try std.testing.expectEqual(NodeNeuronType.output, neuronTypeByName("OUTP"));
+    try std.testing.expectEqual(NodeNeuronType.bias, neuronTypeByName("BIAS"));
+}
+
+test "activateNode" {
+    const allocator = std.testing.allocator;
+    var node = try NNode.init(allocator, 1, .bias);
+    defer node.deinit(allocator);
+    try activateNode(node);
+
+    // a module activation type is not a valid neuron activation type
+    node.activation_type = .max_module;
+    try std.testing.expectError(error.UnknownNodeActivationType, activateNode(node));
+}
+
+test "activateModule" {
+    const allocator = std.testing.allocator;
+    var node = try NNode.init(allocator, 1, .hidden);
+    const nodes = [_]*NNode{
+        try NNode.init(allocator, 2, .hidden),
+        try NNode.init(allocator, 3, .hidden),
+        try NNode.init(allocator, 4, .hidden),
+        try NNode.init(allocator, 5, .hidden),
+    };
+    defer {
+        for (node.incoming.items) |l| l.deinit(allocator);
+        for (node.outgoing.items) |l| l.deinit(allocator);
+        node.deinit(allocator);
+        for (nodes) |n| n.deinit(allocator);
+    }
+    node.activation_type = .multiply_module;
+    _ = try node.addIncoming(allocator, nodes[0], 1.0);
+    _ = try node.addIncoming(allocator, nodes[1], 1.0);
+    _ = try node.addOutgoing(allocator, nodes[2], 1.0);
+
+    try activateModule(allocator, node);
+
+    // a neuron activation type is not a valid module activation type
+    node.activation_type = .sigmoid_steepened;
+    try std.testing.expectError(error.UnknownModuleActivationType, activateModule(allocator, node));
+
+    // add extra outgoing
+    _ = try node.addOutgoing(allocator, nodes[3], 1.0);
+    node.activation_type = .multiply_module;
+    try std.testing.expectError(error.ModuleOutputLenMismatch, activateModule(allocator, node));
+}
+
 test {
     _ = @import("fast_network.zig");
     _ = @import("link.zig");

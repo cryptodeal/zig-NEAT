@@ -14,7 +14,7 @@ const Experiment = zig_neat.experiment.Experiment;
 const Generation = zig_neat.experiment.Generation;
 const NodeActivationType = zig_neat.math.NodeActivationType;
 const Network = zig_neat.network.Network;
-const speciesOrgSort = zig_neat.genetics.speciesOrgSort;
+const speciesMaxFitnessSort = zig_neat.genetics.speciesMaxFitnessSort;
 
 const thirty_six_degress: f64 = 36 * @as(f64, std.math.pi) / 180;
 
@@ -374,7 +374,7 @@ const Cart2PoleGenerationEvaluator = struct {
             const sorted_species: []*Species = try allocator.alloc(*Species, pop.species.items.len);
             defer allocator.free(sorted_species);
             @memcpy(sorted_species, pop.species.items);
-            std.mem.sort(*Species, sorted_species, {}, speciesOrgSort);
+            std.mem.sort(*Species, sorted_species, {}, speciesMaxFitnessSort);
             std.mem.reverse(*Species, sorted_species);
 
             // First update what is checked and unchecked
@@ -437,7 +437,7 @@ const Cart2PoleGenerationEvaluator = struct {
                                 // The champion needs to be flushed here because it may have
                                 // leftover activation from its last test run that could affect
                                 // its recurrent memory
-                                _ = try champion.?.phenotype.?.flush();
+                                _ = try (try champion.?.getPhenotype(allocator)).flush();
                                 const generalized = try self.orgEval(allocator, champion.?, cart_pole);
                                 if (generalized) {
                                     generalization_score += 1;
@@ -482,7 +482,7 @@ const Cart2PoleGenerationEvaluator = struct {
         if (epoch.solved) {
             // print winner organism
             var org: *Organism = epoch.champion.?;
-            const depth = try org.phenotype.?.maxActivationDepthCapped(0);
+            const depth = try (try org.getPhenotype(allocator)).maxActivationDepthCapped(0);
             std.log.debug("Activation depth of the winner: {d}\n", .{depth});
 
             // TODO: write winner's genome to file (not implemented yet)
@@ -492,7 +492,7 @@ const Cart2PoleGenerationEvaluator = struct {
     fn orgEval(self: *Cart2PoleGenerationEvaluator, allocator: std.mem.Allocator, org: *Organism, cart_pole: *CartPole) !bool {
         var winner = false;
         // Try to balance a pole now
-        org.fitness = try cart_pole.evalNet(allocator, org.phenotype.?, self.data.action_type);
+        org.fitness = try cart_pole.evalNet(allocator, (try org.getPhenotype(allocator)), self.data.action_type);
 
         std.log.debug("Organism {d}\tfitness: {d}", .{ org.genotype.id, org.fitness });
         // logger.debug("Organism {d}\tfitness: {d}", .{ org.genotype.id, org.fitness }, @src());

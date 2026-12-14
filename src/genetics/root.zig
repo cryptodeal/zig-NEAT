@@ -21,6 +21,7 @@ pub const ReproductionResult = pop_epoch.ReproductionResult;
 /// Single-threaded reproduction cycle runner.
 pub const SequentialPopulationEpochExecutor = pop_epoch.SequentialPopulationEpochExecutor;
 pub const speciesOrgSort = pop_epoch.speciesOrgSort;
+pub const speciesMaxFitnessSort = species.speciesMaxFitnessSort;
 /// Multi-threaded reproduction cycle runner.
 pub const ParallelPopulationEpochExecutor = pop_epoch.ParallelPopulationEpochExecutor;
 /// Data structure used by `ParallelPopulationEpochExecutor` to

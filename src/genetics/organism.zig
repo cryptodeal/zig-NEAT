@@ -47,7 +47,7 @@ pub const Organism = struct {
     is_population_champion_child: bool = false,
 
     /// DEBUG variable - highest fitness of champ.
-    highest_fitness: f64 = undefined,
+    highest_fitness: f64 = 0,
 
     // track its origin - for debugging or analysis - specifies how the organism was created.
 
@@ -65,7 +65,8 @@ pub const Organism = struct {
         res.* = .{
             .fitness = fit,
             .genotype = g,
-            .phenotype = g.phenotype orelse try g.genesis(allocator, g.id),
+            // the phenotype is built lazily (see `getPhenotype`), as in goNEAT
+            .phenotype = g.phenotype,
             .generation = generation,
         };
         return res;
@@ -77,13 +78,18 @@ pub const Organism = struct {
         allocator.destroy(self);
     }
 
+    /// Returns the phenotype (Network) of this Organism, building it from the genotype first if it doesn't exist yet.
+    /// The Network is owned by the genotype (freed with it).
+    pub fn getPhenotype(self: *Organism, allocator: std.mem.Allocator) !*Network {
+        if (self.phenotype) |phenotype| return phenotype;
+        self.phenotype = self.genotype.phenotype orelse try self.genotype.genesis(allocator, self.genotype.id);
+        return self.phenotype.?;
+    }
+
     /// Regenerates the underlying network graph based on a change in the genotype.
     pub fn updatePhenotype(self: *Organism, allocator: std.mem.Allocator) !void {
-        if (self.phenotype) |phenotype| {
-            phenotype.deinit(allocator);
-            self.phenotype = null;
-        }
-        // recreate phenotype off new genotype
+        // `genesis` frees the genotype's old phenotype (which this Organism shares) before building the new one
+        self.phenotype = null;
         self.phenotype = try self.genotype.genesis(allocator, self.genotype.id);
     }
 
@@ -110,21 +116,15 @@ pub const Organism = struct {
 };
 
 /// Compares the fitness of two organisms; used to sort Slice of Organisms by fitness.
-/// If fitness is equal, then the complexity of the phenotype is compared.
+/// If fitness is equal, ties are broken on highest_fitness, which promotes children
+/// of the population champion (as in goNEAT's `Organisms.Less`).
 pub fn fitnessComparison(_: void, a: *Organism, b: *Organism) bool {
-    const org1 = a.*;
-    const org2 = b.*;
-    if (org1.fitness < org2.fitness) {
-        return true;
-    } else if (org1.fitness == org2.fitness) {
-        // try to promote less complex organism
-        const complexity1 = org1.phenotype.?.complexity();
-        const complexity2 = org2.phenotype.?.complexity();
-        if (complexity1 > complexity2) {
-            return true; // higher complexity is less
-        } else if (complexity1 == complexity2) {
-            return org1.genotype.id < org2.genotype.id;
-        }
+    if (a.fitness < b.fitness) {
+        // try to promote most fit organisms
+        return true; // lower fitness is less
+    } else if (a.fitness == b.fitness) {
+        // try to promote children of the population champion
+        return a.highest_fitness < b.highest_fitness;
     }
     return false;
 }
@@ -196,8 +196,32 @@ test "Organism update phenotype" {
     var org = try Organism.init(allocator, rand.float(f64), gnome, 1);
     defer org.deinit(allocator);
 
-    org.phenotype = null;
+    // the phenotype is built lazily (goNEAT parity)
     try std.testing.expect(org.phenotype == null);
+    const net = try org.getPhenotype(allocator);
+    try std.testing.expect(org.phenotype == net);
+    try std.testing.expect(org.genotype.phenotype == net);
+    // calling again returns the same network
+    try std.testing.expect((try org.getPhenotype(allocator)) == net);
+
+    // regenerating a phenotype that already exists must not double free it
     try org.updatePhenotype(allocator);
     try std.testing.expect(org.phenotype != null);
+    try org.updatePhenotype(allocator);
+    try std.testing.expect(org.phenotype == org.genotype.phenotype);
+}
+
+test "Organism phenotype" {
+    const allocator = std.testing.allocator;
+    const gnome = try neat_genome.buildTestGenome(allocator, 1);
+    var org = try Organism.init(allocator, 0.5, gnome, 1);
+    defer org.deinit(allocator);
+
+    const phenotype = try org.getPhenotype(allocator);
+    try std.testing.expectEqual(@as(usize, 4), phenotype.nodeCount());
+    try std.testing.expectEqual(@as(usize, 3), phenotype.linkCount());
+
+    // check that phenotype not created twice
+    const other = try org.getPhenotype(allocator);
+    try std.testing.expect(phenotype == other);
 }

@@ -1,4 +1,5 @@
 const std = @import("std");
+const NodeActivationType = @import("../math/activations.zig").NodeActivationType;
 
 const buildTestGenome = @import("genome.zig").buildTestGenome;
 const Organism = @import("organism.zig").Organism;
@@ -317,8 +318,7 @@ pub const Species = struct {
                         _ = try new_genome.mutateLinkWeights(rand, opts.weight_mut_power, 1, .gaussian);
                     } else {
                         // Sometimes we add a link to a superchamp
-                        _ = try new_genome.genesis(allocator, @as(i64, @intCast(generation)));
-                        _ = try new_genome.mutateAddLink(allocator, io, rand, pop, opts);
+                        _ = try new_genome.mutateAddLink(allocator, io, rand, pop, opts, generation);
                         mut_struct_offspring = true;
                     }
                 }
@@ -361,8 +361,7 @@ pub const Species = struct {
                     // logger.debug("SPECIES: ---> mutateAddLink", .{}, @src());
 
                     // Mutate add link
-                    _ = try new_genome.genesis(allocator, @as(i64, @intCast(generation)));
-                    _ = try new_genome.mutateAddLink(allocator, io, rand, pop, opts);
+                    _ = try new_genome.mutateAddLink(allocator, io, rand, pop, opts, generation);
                     mut_struct_offspring = true;
                 } else if (rand.float(f64) < opts.mut_connect_sensors) {
                     // TODO (@cryptodeal): Re-enable logger once properly implemented.
@@ -460,8 +459,7 @@ pub const Species = struct {
                         // logger.debug("SPECIES: ---------> mutateAddLink", .{}, @src());
 
                         // mutateAddLink
-                        _ = try new_genome.genesis(allocator, @as(i64, @intCast(generation)));
-                        _ = try new_genome.mutateAddLink(allocator, io, rand, pop, opts);
+                        _ = try new_genome.mutateAddLink(allocator, io, rand, pop, opts, generation);
                         mut_struct_offspring = true;
                     } else if (rand.float(f64) < opts.mut_connect_sensors) {
                         // TODO (@cryptodeal): Re-enable logger once properly implemented.
@@ -486,25 +484,6 @@ pub const Species = struct {
     }
 };
 
-fn ogFitnessComparison(_: void, a: *Species, b: *Species) bool {
-    const org1: Organism = a.organisms.items[0].*;
-    const org2: Organism = b.organisms.items[0].*;
-    if (org1.og_fitness < org2.og_fitness) {
-        // try to promote most fit species
-        return true; // Lower fitness is less
-    } else if (org1.og_fitness == org2.og_fitness) {
-        // try to promote less complex organism
-        const complexity1 = org1.phenotype.?.complexity();
-        const complexity2 = org2.phenotype.?.complexity();
-        if (complexity1 > complexity2) {
-            return true; // higher complexity is less
-        } else if (complexity1 == complexity2) {
-            return org1.genotype.id < org2.genotype.id;
-        }
-    }
-    return false;
-}
-
 pub const ReproductionError = error{CannotReproduceEmptySpecies} || GenomeError || std.mem.Allocator.Error;
 
 pub fn createFirstSpecies(allocator: std.mem.Allocator, pop: *Population, baby: *Organism) !void {
@@ -528,13 +507,23 @@ pub fn buildTestSpeciesWithOrganisms(allocator: std.mem.Allocator, id: usize) !*
     return sp;
 }
 
+/// Sorts Species by the maximal fitness of their Organisms (goNEAT `ByOrganismFitness`).
+/// Lower maximal fitness is less; use with `std.mem.reverse` for the most fit Species first.
+pub fn speciesMaxFitnessSort(_: void, a: *Species, b: *Species) bool {
+    return a.computeMaxAndAvgFitness().max < b.computeMaxAndAvgFitness().max;
+}
+
 test "Species adjust fitness" {
     const allocator = std.testing.allocator;
     var sp = try buildTestSpeciesWithOrganisms(allocator, 1);
     defer sp.deinit(allocator);
 
     // configuration
+    var activators = [_]NodeActivationType{.sigmoid_steepened};
+    var activators_prob = [_]f64{1.0};
     var options = Options{
+        .node_activators = &activators,
+        .node_activators_prob = &activators_prob,
         .dropoff_age = 5,
         .survival_thresh = 0.5,
         .age_significance = 0.5,
@@ -627,14 +616,18 @@ test "Species reproduce" {
     const rand = prng.random();
 
     // configuration
+    var activators = [_]NodeActivationType{.sigmoid_steepened};
+    var activators_prob = [_]f64{1.0};
     var options = Options{
+        .node_activators = &activators,
+        .node_activators_prob = &activators_prob,
         .dropoff_age = 5,
         .survival_thresh = 0.5,
         .age_significance = 0.5,
         .pop_size = 30,
         .compat_threshold = 0.6,
     };
-    var gen = try Genome.initRand(allocator, rand, 1, in, out, n, nmax, false, link_prob);
+    var gen = try Genome.initRand(allocator, rand, 1, in, out, n, nmax, false, link_prob, &options);
     defer gen.deinit(allocator);
     var pop = try Population.init(allocator, rand, gen, &options);
     defer pop.deinit(allocator);
@@ -645,7 +638,7 @@ test "Species reproduce" {
     @memcpy(sorted_species, pop.species.items);
 
     // sort the Species by max original fitness of its first organism
-    std.mem.sort(*Species, sorted_species, {}, ogFitnessComparison);
+    std.mem.sort(*Species, sorted_species, {}, @import("population_epoch.zig").speciesOrgSort);
 
     pop.species.items[0].expected_offspring = 11;
 
@@ -655,4 +648,34 @@ test "Species reproduce" {
         b.deinit(allocator);
     };
     try std.testing.expectEqual(@as(usize, @intCast(pop.species.items[0].expected_offspring)), babies.len);
+}
+
+test "speciesMaxFitnessSort orders by max organism fitness" {
+    const allocator = std.testing.allocator;
+    const a = try buildTestSpeciesWithOrganisms(allocator, 1);
+    defer a.deinit(allocator);
+    const b = try buildTestSpeciesWithOrganisms(allocator, 2);
+    defer b.deinit(allocator);
+    // a's first organism is the fittest, but b has the higher max fitness
+    a.organisms.items[0].fitness = 50;
+    a.organisms.items[1].fitness = 1;
+    a.organisms.items[2].fitness = 1;
+    b.organisms.items[0].fitness = 10;
+    b.organisms.items[1].fitness = 1;
+    b.organisms.items[2].fitness = 60;
+    try std.testing.expect(speciesMaxFitnessSort({}, a, b));
+    try std.testing.expect(!speciesMaxFitnessSort({}, b, a));
+}
+
+test "Species reproduce fail" {
+    const allocator = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(std.testing.random_seed);
+    var sp = try Species.init(allocator, 1);
+    defer sp.deinit(allocator);
+    sp.expected_offspring = 1;
+
+    var options = Options{};
+    // the population is not used before the empty species check
+    const pop: *Population = undefined;
+    try std.testing.expectError(error.CannotReproduceEmptySpecies, sp.reproduce(allocator, std.testing.io, prng.random(), &options, 1, pop, &.{}));
 }

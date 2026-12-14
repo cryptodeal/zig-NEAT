@@ -127,7 +127,7 @@ pub const Genome = struct {
     /// Initializes a new Genome with `in` inputs, `out` outputs, `n` out of `max_hidden` hidden units, and random
     /// connectivity. If `recurrent` is true then recurrent connections will be included. The last input is a bias
     /// `link_prob` is the probability of a link. The resulting Genome is not modular.
-    pub fn initRand(allocator: std.mem.Allocator, rand: std.Random, new_id: i64, in: i64, out: i64, n: i64, max_hidden: i64, recurrent: bool, link_prob: f64) !*Genome {
+    pub fn initRand(allocator: std.mem.Allocator, rand: std.Random, new_id: i64, in: i64, out: i64, n: i64, max_hidden: i64, recurrent: bool, link_prob: f64, opt: *Options) !*Genome {
         const total_nodes = in + out + max_hidden;
         const matrix_dim = @as(usize, @intCast(total_nodes * total_nodes));
 
@@ -141,6 +141,7 @@ pub const Genome = struct {
 
         // init dummy trait (used in future expansion of the system)
         var new_trait = try Trait.init(allocator, num_trait_params);
+        errdefer new_trait.deinit(allocator);
         new_trait.id = 1;
 
         // step through cxn matrix, randomly assigning bits
@@ -150,33 +151,42 @@ pub const Genome = struct {
         }
 
         var nodes: std.ArrayList(*NNode) = .empty;
-        // build input nodes
+        errdefer {
+            for (nodes.items) |nd| nd.deinit(allocator);
+            nodes.deinit(allocator);
+        }
+        // build input nodes (sensors get the Null activation; the last input is the bias)
         var i: usize = 1;
         while (i <= in) : (i += 1) {
-            var new_node: *NNode = undefined;
-            if (i < in) {
-                new_node = try NNode.init(allocator, @as(i64, @intCast(i)), .input);
-            } else {
-                new_node = try NNode.init(allocator, @as(i64, @intCast(i)), .bias);
-            }
+            const new_node = try NNode.initSensor(allocator, @as(i64, @intCast(i)), i == in);
             new_node.trait = new_trait;
-            try nodes.append(allocator, new_node);
+            nodes.append(allocator, new_node) catch |err| {
+                new_node.deinit(allocator);
+                return err;
+            };
         }
 
-        // build hidden nodes
+        // build hidden nodes (random activation from the registered node activators)
         i = @as(usize, @intCast(in)) + 1;
         while (i <= in + n) : (i += 1) {
-            var new_node = try NNode.init(allocator, @as(i64, @intCast(i)), .hidden);
+            const new_node = try NNode.init(allocator, @as(i64, @intCast(i)), .hidden);
             new_node.trait = new_trait;
-            try nodes.append(allocator, new_node);
+            nodes.append(allocator, new_node) catch |err| {
+                new_node.deinit(allocator);
+                return err;
+            };
+            new_node.activation_type = try opt.randomNodeActivationType(rand);
         }
 
         // build the output nodes
         i = first_output;
         while (i <= total_nodes) : (i += 1) {
-            var new_node = try NNode.init(allocator, @as(i64, @intCast(i)), .output);
+            const new_node = try NNode.init(allocator, @as(i64, @intCast(i)), .output);
             new_node.trait = new_trait;
-            try nodes.append(allocator, new_node);
+            nodes.append(allocator, new_node) catch |err| {
+                new_node.deinit(allocator);
+                return err;
+            };
         }
 
         //
@@ -191,6 +201,10 @@ pub const Genome = struct {
         //
         //
         var genes: std.ArrayList(*Gene) = .empty;
+        errdefer {
+            for (genes.items) |g| g.deinit(allocator);
+            genes.deinit(allocator);
+        }
         var in_node: ?*NNode = null;
         var out_node: ?*NNode = null;
         // step through cxn matrix, creating cxn genes
@@ -229,10 +243,13 @@ pub const Genome = struct {
                         }
                         // create gene
                         const weight: f64 = @as(f64, @floatFromInt(randSign(i32, rand))) * rand.float(f64);
-                        const gene = try Gene.init(allocator, weight, in_node, out_node, flag_recurrent, @as(i64, @intCast(count)), weight);
+                        const gene = try Gene.initWithTrait(allocator, new_trait, weight, in_node, out_node, flag_recurrent, @as(i64, @intCast(count)), weight);
 
                         // add gene to genome
-                        try genes.append(allocator, gene);
+                        genes.append(allocator, gene) catch |err| {
+                            gene.deinit(allocator);
+                            return err;
+                        };
                     }
                 }
                 count += 1; // increment count
@@ -243,8 +260,19 @@ pub const Genome = struct {
         }
 
         var traits = try allocator.alloc(*Trait, 1);
+        errdefer allocator.free(traits);
         traits[0] = new_trait;
-        return Genome.init(allocator, new_id, traits, try nodes.toOwnedSlice(allocator), try genes.toOwnedSlice(allocator));
+        const nodes_slice = try nodes.toOwnedSlice(allocator);
+        errdefer {
+            for (nodes_slice) |nd| nd.deinit(allocator);
+            allocator.free(nodes_slice);
+        }
+        const genes_slice = try genes.toOwnedSlice(allocator);
+        errdefer {
+            for (genes_slice) |g| g.deinit(allocator);
+            allocator.free(genes_slice);
+        }
+        return Genome.init(allocator, new_id, traits, nodes_slice, genes_slice);
     }
 
     /// Frees all associated memory.
@@ -407,6 +435,22 @@ pub const Genome = struct {
 
     pub fn mapNodeId(self: *Genome, allocator: std.mem.Allocator, node: *NNode) !void {
         try self.node_by_id_map.put(allocator, node.id, node);
+    }
+
+    /// Returns the complexity of the phenotype (Network) this Genome expresses: the number of nodes plus the
+    /// number of links, counting only enabled genes and enabled MIMO control genes (as `genesis` does). Equal to
+    /// `Network.complexity()` of the phenotype, but doesn't require the phenotype to be built.
+    pub fn complexity(self: *Genome) usize {
+        var res: usize = self.nodes.len;
+        for (self.genes) |g| {
+            if (g.is_enabled) res += 1;
+        }
+        if (self.control_genes) |control_genes| {
+            for (control_genes) |cg| {
+                if (cg.is_enabled) res += 1 + cg.control_node.incoming.items.len + cg.control_node.outgoing.items.len;
+            }
+        }
+        return res;
     }
 
     /// Returns true if this Genome already includes provided NNode.
@@ -1088,12 +1132,11 @@ pub const Genome = struct {
         return link_added;
     }
 
-    pub fn mutateAddLink(self: *Genome, allocator: std.mem.Allocator, io: std.Io, rand: std.Random, innovations: *Population, opt: *Options) !bool {
+    pub fn mutateAddLink(self: *Genome, allocator: std.mem.Allocator, io: std.Io, rand: std.Random, innovations: *Population, opt: *Options, generation: usize) !bool {
         const nodes_len = self.nodes.len;
         if (self.phenotype == null) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.debug("GENOME ID: {d} ---- mutate add link FAILED; cannot add link to Genome missing phenotype (Network)!", .{self.id}, @src());
-            return GenomeError.GenomeMissingPhenotype;
+            // build the phenotype (Network) on demand, using the generation as the network id (as goNEAT does)
+            _ = try self.genesis(allocator, @as(i64, @intCast(generation)));
         } else if (nodes_len == 0) {
             // TODO (@cryptodeal): Re-enable logger once properly implemented.
             // logger.debug("GENOME ID: {d} ---- mutate add link FAILED; cannot add link to Genome missing nodes (NNode)!", .{self.id}, @src());
@@ -2599,8 +2642,19 @@ test "Genome initialize random" {
     var prng = std.Random.DefaultPrng.init(42);
     const rand = prng.random();
 
-    var gnome = try Genome.initRand(allocator, rand, new_id, in, out, n, 5, false, 0.5);
+    var activators = [_]NodeActivationType{.sigmoid_steepened};
+    var activators_prob = [_]f64{1.0};
+    var options = Options{ .node_activators = &activators, .node_activators_prob = &activators_prob };
+
+    var gnome = try Genome.initRand(allocator, rand, new_id, in, out, n, 5, false, 0.5, &options);
     defer gnome.deinit(allocator);
+    // sensors use the Null activation, hidden nodes a registered activator, genes carry the trait (goNEAT parity)
+    for (gnome.nodes) |nd| {
+        if (nd.isSensor()) try std.testing.expectEqual(NodeActivationType.null, nd.activation_type);
+        if (nd.neuron_type == .hidden) try std.testing.expectEqual(NodeActivationType.sigmoid_steepened, nd.activation_type);
+    }
+    try std.testing.expectEqual(NodeNeuronType.bias, gnome.nodes[@as(usize, @intCast(in)) - 1].neuron_type);
+    for (gnome.genes) |g| try std.testing.expect(g.link.trait == gnome.traits[0]);
     try std.testing.expectEqual(gnome.nodes.len, in + n + out);
     try std.testing.expect(gnome.genes.len >= in + n + out);
 }
@@ -2883,7 +2937,7 @@ test "Genome mutate add link" {
     // create gnome phenotype
     _ = try gnome1.genesis(allocator, 1);
 
-    var res = try gnome1.mutateAddLink(allocator, std.testing.io, rand, pop, &options);
+    var res = try gnome1.mutateAddLink(allocator, std.testing.io, rand, pop, &options, 1);
     try std.testing.expect(res);
 
     // one gene was added innovNum = 3 + 1
@@ -2910,7 +2964,7 @@ test "Genome mutate add link" {
     // do network genesis with new nodes added
     _ = try gnome1.genesis(allocator, 1);
 
-    res = try gnome1.mutateAddLink(allocator, std.testing.io, rand, pop, &options);
+    res = try gnome1.mutateAddLink(allocator, std.testing.io, rand, pop, &options, 1);
     try std.testing.expect(res);
 
     // one gene was added innovNum = 4 + 1

@@ -1,4 +1,5 @@
 const std = @import("std");
+const NodeActivationType = @import("../math/activations.zig").NodeActivationType;
 const novelty_item = @import("novelty_item.zig");
 const ns = @import("root.zig");
 const opt = @import("../opts.zig");
@@ -9,6 +10,7 @@ const NoveltyArchiveOptions = ns.NoveltyArchiveOptions;
 const Organism = @import("../genetics/organism.zig").Organism;
 const Population = @import("../genetics/population.zig").Population;
 const Genome = @import("../genetics/genome.zig").Genome;
+const buildTestGenome = @import("../genetics/genome.zig").buildTestGenome;
 const NoveltyItem = novelty_item.NoveltyItem;
 const ItemsDistance = novelty_item.ItemsDistance;
 const Options = opt.Options;
@@ -321,76 +323,78 @@ fn createRandPopulation(allocator: std.mem.Allocator, rand: std.Random, in: usiz
 }
 
 // NoveltyArchive Unit tests
-// test "NoveltyArchive update fittest with Organism" {
-//     const allocator = std.testing.allocator;
-//     const opts = try NoveltyArchiveOptions.init(allocator);
-//     var archive = try NoveltyArchive.init(allocator, 1, &squareMetric, opts);
-//     defer archive.deinit(allocator);
+test "NoveltyArchive update fittest with Organism" {
+    const allocator = std.testing.allocator;
+    const opts = try NoveltyArchiveOptions.init(allocator);
+    var archive = try NoveltyArchive.init(allocator, 1, &squareMetric, opts);
+    defer archive.deinit(allocator);
 
-//     var gen = try Genome.readFromFile(allocator, "src/ns/test_data/initgenome");
+    var gen = try buildTestGenome(allocator, 1);
+    defer gen.deinit(allocator);
 
-//     // used to free allocated organisms
-//     var orgs_list: std.ArrayList(*Organism) = .empty;
-//     defer orgs_list.deinit(allocator);
-//     defer for (orgs_list.items) |organism| {
-//         organism.deinit(allocator);
-//     };
+    // used to free allocated organisms
+    var orgs_list: std.ArrayList(*Organism) = .empty;
+    defer orgs_list.deinit(allocator);
+    defer for (orgs_list.items) |organism| {
+        organism.deinit(allocator);
+    };
 
-//     const org = try Organism.init(allocator, 0.1, gen, 1);
-//     try orgs_list.append(allocator, org);
-//     try fillOrganismData(allocator, org, 0.0, archive);
+    const org = try Organism.init(allocator, 0.1, try gen.duplicate(allocator, gen.id), 1);
+    try orgs_list.append(allocator, org);
+    try fillOrganismData(allocator, org, 0.0, archive);
 
-//     try archive.updateFittestWithOrganism(allocator, org);
-//     try std.testing.expectEqual(@as(usize, 1), archive.fittest_items.items.len);
+    try archive.updateFittestWithOrganism(allocator, org);
+    try std.testing.expectEqual(@as(usize, 1), archive.fittest_items.items.len);
 
-//     var idx: usize = 2;
-//     while (idx <= opts.fittest_allowed_size) : (idx += 1) {
-//         const gen_copy = try gen.duplicate(allocator, gen.id);
-//         const new_org = try Organism.init(allocator, 0.1 * @as(f64, @floatFromInt(idx)), gen_copy, 1);
-//         try orgs_list.append(allocator, new_org);
-//         try fillOrganismData(allocator, new_org, 0.0, archive);
-//         try archive.updateFittestWithOrganism(allocator, new_org);
-//     }
+    var idx: usize = 2;
+    while (idx <= opts.fittest_allowed_size) : (idx += 1) {
+        const new_org = try Organism.init(allocator, 0.1 * @as(f64, @floatFromInt(idx)), try gen.duplicate(allocator, gen.id), 1);
+        try orgs_list.append(allocator, new_org);
+        try fillOrganismData(allocator, new_org, 0.0, archive);
+        try archive.updateFittestWithOrganism(allocator, new_org);
+    }
 
-//     for (archive.fittest_items.items, 0..) |item, i| {
-//         try std.testing.expectEqual(@as(f64, @floatFromInt(opts.fittest_allowed_size - i)) * 0.1, item.fitness);
-//     }
+    for (archive.fittest_items.items, 0..) |item, i| {
+        try std.testing.expectEqual(@as(f64, @floatFromInt(opts.fittest_allowed_size - i)) * 0.1, item.fitness);
+    }
 
-//     // test update over allowed size
-//     const fitness: f64 = 0.6;
-//     const gen_copy = try gen.duplicate(allocator, gen.id);
-//     const new_org = try Organism.init(allocator, fitness, gen_copy, 1);
-//     try orgs_list.append(allocator, new_org);
-//     try fillOrganismData(allocator, new_org, 0.0, archive);
-//     try archive.updateFittestWithOrganism(allocator, new_org);
-//     try std.testing.expectEqual(opts.fittest_allowed_size, archive.fittest_items.items.len);
-//     try std.testing.expectEqual(fitness, archive.fittest_items.items[0].fitness);
-// }
+    // test update over allowed size
+    const fitness: f64 = 0.6;
+    const new_org = try Organism.init(allocator, fitness, try gen.duplicate(allocator, gen.id), 1);
+    try orgs_list.append(allocator, new_org);
+    try fillOrganismData(allocator, new_org, 0.0, archive);
+    try archive.updateFittestWithOrganism(allocator, new_org);
+    try std.testing.expectEqual(opts.fittest_allowed_size, archive.fittest_items.items.len);
+    try std.testing.expectEqual(fitness, archive.fittest_items.items[0].fitness);
+}
 
-// test "NoveltyArchive add NoveltyItem" {
-//     const allocator = std.testing.allocator;
-//     const opts = try NoveltyArchiveOptions.init(allocator);
-//     var archive = try NoveltyArchive.init(allocator, 1, &squareMetric, opts);
-//     defer archive.deinit(allocator);
+test "NoveltyArchive add NoveltyItem" {
+    const allocator = std.testing.allocator;
+    const opts = try NoveltyArchiveOptions.init(allocator);
+    var archive = try NoveltyArchive.init(allocator, 1, &squareMetric, opts);
+    defer archive.deinit(allocator);
 
-//     const gen = try Genome.readFromFile(allocator, "src/ns/test_data/initgenome");
-//     var org = try Organism.init(allocator, 0.1, gen, 1);
-//     defer org.deinit(allocator);
-//     try fillOrganismData(allocator, org, 0.0, archive);
+    var org = try Organism.init(allocator, 0.1, try buildTestGenome(allocator, 1), 1);
+    defer org.deinit(allocator);
+    try fillOrganismData(allocator, org, 0.0, archive);
 
-//     // test add novelty item
-//     const item: *NoveltyItem = @as(*NoveltyItem, @ptrCast(@alignCast(org.data.?)));
-//     try archive.addNoveltyItem(allocator, item);
+    // test add novelty item
+    const item: *NoveltyItem = @as(*NoveltyItem, @ptrCast(@alignCast(org.data.?)));
+    try archive.addNoveltyItem(allocator, item);
 
-//     try std.testing.expectEqual(@as(usize, 1), archive.novel_items.items.len);
-//     try std.testing.expect(archive.novel_items.items[0].added);
-//     try std.testing.expectEqual(archive.generation, archive.novel_items.items[0].generation);
-//     try std.testing.expectEqual(@as(usize, 1), archive.items_added_in_generation);
-// }
+    try std.testing.expectEqual(@as(usize, 1), archive.novel_items.items.len);
+    try std.testing.expect(archive.novel_items.items[0].added);
+    try std.testing.expectEqual(archive.generation, archive.novel_items.items[0].generation);
+    try std.testing.expectEqual(@as(usize, 1), archive.items_added_in_generation);
+}
 
 test "NoveltyArchive evaluate individual" {
     const allocator = std.testing.allocator;
+    var activators = [_]NodeActivationType{.sigmoid_steepened};
+    var activators_prob = [_]f64{1.0};
     var neat_opts = Options{
+        .node_activators = &activators,
+        .node_activators_prob = &activators_prob,
         .compat_threshold = 0.5,
         .pop_size = 10,
     };
@@ -425,7 +429,11 @@ test "NoveltyArchive evaluate individual" {
 
 test "NoveltyArchive evaluate Population" {
     const allocator = std.testing.allocator;
+    var activators = [_]NodeActivationType{.sigmoid_steepened};
+    var activators_prob = [_]f64{1.0};
     var neat_opts = Options{
+        .node_activators = &activators,
+        .node_activators_prob = &activators_prob,
         .compat_threshold = 0.5,
         .pop_size = 10,
     };

@@ -1,4 +1,5 @@
 const std = @import("std");
+const NodeActivationType = @import("../math/activations.zig").NodeActivationType;
 
 const Options = @import("../opts.zig").Options;
 const Genome = @import("genome.zig").Genome;
@@ -354,7 +355,11 @@ test "SequentialPopulationEpochExecutor next epoch" {
     var prng = std.Random.DefaultPrng.init(42);
     const rand = prng.random();
     // configuration
+    var activators = [_]NodeActivationType{.sigmoid_steepened};
+    var activators_prob = [_]f64{1.0};
     var opts = Options{
+        .node_activators = &activators,
+        .node_activators_prob = &activators_prob,
         .compat_threshold = 0.5,
         .dropoff_age = 1,
         .pop_size = 30,
@@ -362,7 +367,7 @@ test "SequentialPopulationEpochExecutor next epoch" {
         .recur_only_prob = 0.2,
     };
 
-    var gen = try Genome.initRand(allocator, rand, 1, in, out, n, nmax, false, link_prob);
+    var gen = try Genome.initRand(allocator, rand, 1, in, out, n, nmax, false, link_prob, &opts);
     defer gen.deinit(allocator);
     var pop = try Population.init(allocator, rand, gen, &opts);
     defer pop.deinit(allocator);
@@ -383,7 +388,11 @@ test "ParallelPopulationEpochExecutor next epoch" {
     const rand = prng.random();
 
     // configuration
+    var activators = [_]NodeActivationType{.sigmoid_steepened};
+    var activators_prob = [_]f64{1.0};
     var opts = Options{
+        .node_activators = &activators,
+        .node_activators_prob = &activators_prob,
         .compat_threshold = 0.5,
         .dropoff_age = 1,
         .pop_size = 30,
@@ -391,7 +400,7 @@ test "ParallelPopulationEpochExecutor next epoch" {
         .recur_only_prob = 0.2,
     };
 
-    const gen = try Genome.initRand(allocator, rand, 1, in, out, n, nmax, false, link_prob);
+    const gen = try Genome.initRand(allocator, rand, 1, in, out, n, nmax, false, link_prob, &opts);
     defer gen.deinit(allocator);
     var pop = try Population.init(allocator, rand, gen, &opts);
     defer pop.deinit(allocator);

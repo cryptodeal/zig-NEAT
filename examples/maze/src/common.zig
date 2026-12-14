@@ -68,7 +68,7 @@ pub fn mazeSimulationEvaluate(allocator: std.mem.Allocator, env: *Environment, o
     errdefer n_item.deinit(allocator);
 
     // get Organism phenotype's network depth
-    const net_depth = try org.phenotype.?.maxActivationDepthCapped(1); // The max depth of the network to be activated
+    const net_depth = try (try org.getPhenotype(allocator)).maxActivationDepthCapped(1); // The max depth of the network to be activated
     std.log.debug("Network depth: {d} for organism: {d}\n", .{ net_depth, org.genotype.id });
     // logger.debug("Network depth: {d} for organism: {d}\n", .{ net_depth, org.genotype.id }, @src());
     if (net_depth == 0) {
@@ -132,7 +132,7 @@ pub fn mazeSimulationInit(allocator: std.mem.Allocator, env: *Environment, org: 
     errdefer env_copy.deinit(allocator);
 
     // flush the neural net
-    _ = try org.phenotype.?.flush();
+    _ = try (try org.getPhenotype(allocator)).flush();
 
     // update the maze
     try env_copy.update();
@@ -140,12 +140,12 @@ pub fn mazeSimulationInit(allocator: std.mem.Allocator, env: *Environment, org: 
     // create neural net inputs from environment
     const inputs = try env_copy.getInputs(allocator);
     defer allocator.free(inputs);
-    org.phenotype.?.loadSensors(inputs);
+    (try org.getPhenotype(allocator)).loadSensors(inputs);
 
     // propagate input through the phenotype net
 
     // Use depth to ensure full relaxation
-    _ = org.phenotype.?.forwardSteps(allocator, net_depth) catch |err| {
+    _ = (try org.getPhenotype(allocator)).forwardSteps(allocator, net_depth) catch |err| {
         if (err != error.ErrNetExceededMaxActivationAttempts) {
             std.log.err("Failed to activate network at call to `forwardSteps`", .{});
             // logger.err("Failed to activate network at call to `forwardSteps`", .{}, @src());
@@ -162,9 +162,9 @@ pub fn mazeSimulationStep(allocator: std.mem.Allocator, env: *Environment, org: 
     const inputs = try env.getInputs(allocator);
     defer allocator.free(inputs);
 
-    org.phenotype.?.loadSensors(inputs);
+    (try org.getPhenotype(allocator)).loadSensors(inputs);
 
-    _ = org.phenotype.?.forwardSteps(allocator, net_depth) catch |err| {
+    _ = (try org.getPhenotype(allocator)).forwardSteps(allocator, net_depth) catch |err| {
         if (err != error.ErrNetExceededMaxActivationAttempts) {
             std.log.err("Failed to activate network at call to `forwardSteps`", .{});
             // logger.err("Failed to activate network at call to `forwardSteps`", .{}, @src());
@@ -173,7 +173,7 @@ pub fn mazeSimulationStep(allocator: std.mem.Allocator, env: *Environment, org: 
     };
 
     // use the net's outputs to change heading and velocity of maze agent
-    env.applyOutputs(org.phenotype.?.outputs[0].activation, org.phenotype.?.outputs[1].activation) catch |err| {
+    env.applyOutputs((try org.getPhenotype(allocator)).outputs[0].activation, (try org.getPhenotype(allocator)).outputs[1].activation) catch |err| {
         std.log.err("Failed to apply outputs", .{});
         // logger.err("Failed to apply outputs", .{}, @src());
         return err;

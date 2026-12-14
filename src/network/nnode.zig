@@ -726,3 +726,34 @@ test "NNode `depth` does not mark sensors visited" {
     try std.testing.expectEqual(@as(i64, 2), try out.depth(0, 0));
     try std.testing.expect(!out.visited and !hidden.visited and !sensor.visited);
 }
+
+test "NNode `flushbackCheck`" {
+    const allocator = std.testing.allocator;
+    var node = try NNode.init(allocator, 1, .input);
+    defer node.deinit(allocator);
+    try node.flushbackCheck();
+
+    node.activation = 1.0;
+    try std.testing.expectError(error.NNodeFlushbackError, node.flushbackCheck());
+    node.flushback();
+
+    node.activations_count = 1;
+    try std.testing.expectError(error.NNodeFlushbackError, node.flushbackCheck());
+    node.flushback();
+
+    node.last_activation = 2.0;
+    try std.testing.expectError(error.NNodeFlushbackError, node.flushbackCheck());
+    node.flushback();
+
+    node.last_activation_2 = 3.4;
+    try std.testing.expectError(error.NNodeFlushbackError, node.flushbackCheck());
+}
+
+test "NNode format" {
+    const allocator = std.testing.allocator;
+    var node = try NNode.init(allocator, 1, .input);
+    defer node.deinit(allocator);
+    const out = try std.fmt.allocPrint(allocator, "{f}", .{node.*});
+    defer allocator.free(out);
+    try std.testing.expect(out.len > 0);
+}

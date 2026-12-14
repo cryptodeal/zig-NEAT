@@ -286,8 +286,8 @@ pub const EvolvableSubstrate = struct {
             // Divide into sub-regions and assign children to parent
             try p.nodes.append(allocator, try QuadNode.init(allocator, p.x - p.width / 2, p.y - p.width / 2, p.width / 2, p.level + 1));
             try p.nodes.append(allocator, try QuadNode.init(allocator, p.x - p.width / 2, p.y + p.width / 2, p.width / 2, p.level + 1));
-            try p.nodes.append(allocator, try QuadNode.init(allocator, p.x + p.width / 2, p.y + p.width / 2, p.width / 2, p.level + 1));
             try p.nodes.append(allocator, try QuadNode.init(allocator, p.x + p.width / 2, p.y - p.width / 2, p.width / 2, p.level + 1));
+            try p.nodes.append(allocator, try QuadNode.init(allocator, p.x + p.width / 2, p.y + p.width / 2, p.width / 2, p.level + 1));
 
             for (p.nodes.items) |node| {
                 if (outgoing) {
