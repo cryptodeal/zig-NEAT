@@ -1,11 +1,26 @@
 const std = @import("std");
-const normalizedFloatHash = @import("cppn.zig").normalizedFloatHash;
 
-/// PointFHash defines a hashable value for a given PointF instance.
-pub const PointFHash = packed struct {
-    x_hash: u64,
-    y_hash: u64,
+pub const PointFContext = struct {
+    /// Bit pattern used for hashing and equality.
+    /// -0.0 is folded into 0.0 so both find the same entry.
+    fn bits(v: f64) u64 {
+        const n: f64 = if (v == 0.0) 0.0 else v;
+        return @bitCast(n);
+    }
+
+    pub fn hash(_: PointFContext, p: PointF) u64 {
+        const key = [2]u64{ bits(p.x), bits(p.y) };
+        return std.hash.Wyhash.hash(0, std.mem.asBytes(&key));
+    }
+
+    pub fn eql(_: PointFContext, a: PointF, b: PointF) bool {
+        return bits(a.x) == bits(b.x) and bits(a.y) == bits(b.y);
+    }
 };
+
+pub fn PointFMap(comptime V: type) type {
+    return std.HashMapUnmanaged(PointF, V, PointFContext, std.hash_map.default_max_load_percentage);
+}
 
 /// PointF defines a point with `f64` precision coordinates.
 pub const PointF = struct {
@@ -13,40 +28,25 @@ pub const PointF = struct {
     x: f64,
     /// The Y coordinate of this point.
     y: f64,
-    /// Holds reference to underlying allocator, which is used to
-    /// free memory when `deinit` is called.
-    allocator: std.mem.Allocator,
 
     /// Initializes a new PointF with the given coordinates.
     pub fn init(allocator: std.mem.Allocator, x: f64, y: f64) !*PointF {
-        var self = try allocator.create(PointF);
+        const self = try allocator.create(PointF);
         self.* = .{
-            .allocator = allocator,
             .x = x,
             .y = y,
         };
         return self;
     }
 
-    /// Returns the hash value for this PointF.
-    pub fn key(self: *PointF) PointFHash {
-        return .{ .x_hash = self.hashFloat(self.x), .y_hash = self.hashFloat(self.y) };
-    }
-
-    fn hashFloat(_: *PointF, v: f64) u64 {
-        var hasher = std.hash.Wyhash.init(0);
-        normalizedFloatHash(&hasher, v);
-        return hasher.final();
-    }
-
     /// Frees all associated memory.
-    pub fn deinit(self: *PointF) void {
-        self.allocator.destroy(self);
+    pub fn deinit(self: *PointF, allocator: std.mem.Allocator) void {
+        allocator.destroy(self);
     }
 
     /// Formats PointF for printing to writer.
-    pub fn format(value: PointF, comptime _: []const u8, _: std.fmt.FormatOptions, writer: anytype) !void {
-        try writer.print("({d}, {d})", .{ value.x, value.y });
+    pub fn format(self: PointF, writer: *std.Io.Writer) !void {
+        try writer.print("({d}, {d})", .{ self.x, self.y });
     }
 };
 
@@ -62,30 +62,25 @@ pub const QuadPoint = struct {
     y2: f64,
     /// The value for this point.
     cppn_out: []f64,
-    /// Holds reference to underlying allocator, which is used to
-    /// free memory when `deinit` is called.
-    allocator: std.mem.Allocator,
 
     /// Initializes a new QuadPoint with the given coordinates and node's CPPN outputs.
     pub fn init(allocator: std.mem.Allocator, x1: f64, y1: f64, x2: f64, y2: f64, node: *QuadNode) !*QuadPoint {
-        var self = try allocator.create(QuadPoint);
-        var outs = try allocator.alloc(f64, node.cppn_out.len);
-        @memcpy(outs, node.cppn_out);
+        const self = try allocator.create(QuadPoint);
         self.* = .{
-            .allocator = allocator,
             .x1 = x1,
             .y1 = y1,
             .x2 = x2,
             .y2 = y2,
-            .cppn_out = outs,
+            .cppn_out = try allocator.alloc(f64, node.cppn_out.len),
         };
+        @memcpy(self.cppn_out, node.cppn_out);
         return self;
     }
 
     /// Frees all associated memory.
-    pub fn deinit(self: *QuadPoint) void {
-        self.allocator.free(self.cppn_out);
-        self.allocator.destroy(self);
+    pub fn deinit(self: *QuadPoint, allocator: std.mem.Allocator) void {
+        allocator.free(self.cppn_out);
+        allocator.destroy(self);
     }
 
     /// Returns the weight for this QuadPoint (weight derived from Point's CPPN outputs).
@@ -94,8 +89,11 @@ pub const QuadPoint = struct {
     }
 
     /// Formats QuadPoint for printing to writer.
-    pub fn format(value: QuadPoint, comptime _: []const u8, _: std.fmt.FormatOptions, writer: anytype) !void {
-        try writer.print("(({d}, {d}),({d}, {d})) = {d}", .{ value.x1, value.y1, value.x2, value.y2, value.value });
+    pub fn format(self: QuadPoint, writer: *std.Io.Writer) !void {
+        try writer.print("(({d}, {d}),({d}, {d})) = {d}", .{ self.x1, self.y1, self.x2, self.y2, self.weight() });
+        if (self.cppn_out.len > 1) {
+            try writer.print(" [{s}]", .{if (self.cppn_out[1] > 0) "enabled" else "disabled"});
+        }
     }
 };
 
@@ -113,24 +111,20 @@ pub const QuadNode = struct {
     level: usize,
     /// The children of this node.
     nodes: std.ArrayList(*QuadNode),
-    /// Holds reference to underlying allocator, which is used to
-    /// free memory when `deinit` is called.
-    allocator: std.mem.Allocator,
+    node: std.DoublyLinkedList.Node = .{},
 
     /// Initializes a new QuadNode with the given coordinates, width, and level.
     pub fn init(allocator: std.mem.Allocator, x: f64, y: f64, width: f64, level: usize) !*QuadNode {
-        var self = try allocator.create(QuadNode);
-        var out = try allocator.alloc(f64, 1);
-        out[0] = 0;
+        const self = try allocator.create(QuadNode);
         self.* = .{
-            .allocator = allocator,
             .x = x,
             .y = y,
             .width = width,
-            .cppn_out = out,
+            .cppn_out = try allocator.alloc(f64, 1),
             .level = level,
-            .nodes = std.ArrayList(*QuadNode).init(allocator),
+            .nodes = .empty,
         };
+        self.cppn_out[0] = 0;
         return self;
     }
 
@@ -140,15 +134,15 @@ pub const QuadNode = struct {
     }
 
     /// Frees all associated memory.
-    pub fn deinit(self: *QuadNode) void {
-        self.allocator.free(self.cppn_out);
-        for (self.nodes.items) |n| n.deinit();
-        self.nodes.deinit();
-        self.allocator.destroy(self);
+    pub fn deinit(self: *QuadNode, allocator: std.mem.Allocator) void {
+        allocator.free(self.cppn_out);
+        for (self.nodes.items) |n| n.deinit(allocator);
+        self.nodes.deinit(allocator);
+        allocator.destroy(self);
     }
 
     /// Formats QuadNode for printing to writer.
-    pub fn format(value: QuadNode, comptime _: []const u8, _: std.fmt.FormatOptions, writer: anytype) !void {
-        try writer.print("(({d}, {d}), {d}) = {any} at {d}", .{ value.x, value.y, value.width, value.cppn_out, value.level });
+    pub fn format(self: QuadNode, writer: *std.Io.Writer) !void {
+        try writer.print("(({d}, {d}), {d}) = {any} at {d}", .{ self.x, self.y, self.width, self.cppn_out, self.level });
     }
 };

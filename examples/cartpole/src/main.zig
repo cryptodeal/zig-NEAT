@@ -1,7 +1,7 @@
 const std = @import("std");
 const zig_neat = @import("zigNEAT");
 
-const NeatLogger = zig_neat.NeatLogger;
+// const NeatLogger = zig_neat.NeatLogger;
 const Population = zig_neat.genetics.Population;
 const Organism = zig_neat.genetics.Organism;
 const Options = zig_neat.Options;
@@ -14,22 +14,22 @@ const Generation = zig_neat.experiment.Generation;
 const NodeActivationType = zig_neat.math.NodeActivationType;
 const Network = zig_neat.network.Network;
 
-var logger = NeatLogger{ .log_level = std.log.Level.info };
+// var logger = NeatLogger{ .log_level = std.log.Level.info };
 
 const twelve_degrees: f64 = 12 * @as(f64, std.math.pi) / 180;
 
 const CartPoleGenerationEvaluator = struct {
-    allocator: std.mem.Allocator,
     // The flag to indicate if cart emulator should be started from random position
     random_start: bool = true,
     // The number of emulation steps to be done balancing pole to win
     win_balance_steps: usize = 500000,
 
-    pub fn generationEvaluate(self: *CartPoleGenerationEvaluator, opts: *Options, pop: *Population, epoch: *Generation) !void {
+    pub fn generationEvaluate(self: *CartPoleGenerationEvaluator, allocator: std.mem.Allocator, _: std.Io, rand: std.Random, opts: *Options, pop: *Population, epoch: *Generation) !void {
         // evaluate each organism on a test
         for (pop.organisms.items) |org| {
-            var res = try self.orgEval(org);
-            logger.debug("Organism: {d}\tComplexity: {d}\tFitness: {d}", .{ org.genotype.id, org.phenotype.?.complexity(), org.fitness }, @src());
+            const res = try self.orgEval(allocator, rand, org);
+            std.log.debug("Organism: {d}\tComplexity: {d}\tFitness: {d}", .{ org.genotype.id, org.phenotype.?.complexity(), org.fitness });
+            // logger.debug("Organism: {d}\tComplexity: {d}\tFitness: {d}", .{ org.genotype.id, org.phenotype.?.complexity(), org.fitness }, @src());
 
             if (res and (epoch.champion == null or org.fitness > epoch.champion.?.fitness)) {
                 epoch.solved = true;
@@ -41,25 +41,25 @@ const CartPoleGenerationEvaluator = struct {
         }
 
         // Fill statistics about current epoch
-        try epoch.fillPopulationStatistics(pop);
+        try epoch.fillPopulationStatistics(allocator, pop);
 
         // TODO: Only print to file every print_every generation
 
         if (epoch.solved) {
             // print winner organism
             var org: *Organism = epoch.champion.?;
-            std.debug.print("Winner organism fitness: {d}\n", .{org.fitness});
+            std.log.debug("Winner organism fitness: {d}\n", .{org.fitness});
 
-            var depth = try org.phenotype.?.maxActivationDepthCapped(0);
-            std.debug.print("Activation depth of the winner: {d}\n", .{depth});
+            const depth = try org.phenotype.?.maxActivationDepthCapped(0);
+            std.log.debug("Activation depth of the winner: {d}\n", .{depth});
 
             // TODO: write winner's genome to file (not implemented yet)
         }
     }
 
-    fn orgEval(self: *CartPoleGenerationEvaluator, org: *Organism) !bool {
+    fn orgEval(self: *CartPoleGenerationEvaluator, allocator: std.mem.Allocator, rand: std.Random, org: *Organism) !bool {
         // Try to balance a pole now
-        var fitness = self.runCart(self.allocator, org.phenotype.?) catch return false;
+        const fitness = self.runCart(allocator, rand, org.phenotype.?) catch return false;
         org.fitness = @as(f64, @floatFromInt(fitness));
 
         // Decide if it's a winner
@@ -76,7 +76,7 @@ const CartPoleGenerationEvaluator = struct {
         } else {
             // we use logarithmic scale because most cart runs fail to early within ~100 steps, but
             // we test against 500'000 balancing steps
-            var log_steps = @log(@as(f64, @floatFromInt(self.win_balance_steps)));
+            const log_steps = @log(@as(f64, @floatFromInt(self.win_balance_steps)));
             org.error_value = (log_steps - @log(org.fitness)) / log_steps;
             org.fitness = 1 - org.error_value;
         }
@@ -84,18 +84,11 @@ const CartPoleGenerationEvaluator = struct {
         return org.is_winner;
     }
 
-    fn runCart(self: *CartPoleGenerationEvaluator, allocator: std.mem.Allocator, net: *Network) !usize {
+    fn runCart(self: *CartPoleGenerationEvaluator, allocator: std.mem.Allocator, rand: std.Random, net: *Network) !usize {
         var x: f64 = 0; // cart position, meters
         var x_dot: f64 = 0; // cart velocity
         var theta: f64 = 0; // pole angle, radians
         var theta_dot: f64 = 0; // pole angular velocity
-
-        var prng = std.rand.DefaultPrng.init(blk: {
-            var seed: u64 = undefined;
-            try std.os.getrandom(std.mem.asBytes(&seed));
-            break :blk seed;
-        });
-        const rand = prng.random();
 
         if (self.random_start) {
             // random starting position
@@ -105,10 +98,11 @@ const CartPoleGenerationEvaluator = struct {
             theta_dot = @as(f64, @floatFromInt(@mod(@as(i32, @intCast(rand.int(i31))), 3000))) / 1000 - 1.5;
         }
 
-        var net_depth = try net.maxActivationDepthCapped(0);
+        const net_depth = try net.maxActivationDepthCapped(0);
         if (net_depth == 0) {
             // possibly disconnected - return minimal fitness score
-            logger.err("Failed to estimate maximal depth of the network with loop.\nUsing default depth: {d}", .{net_depth}, @src());
+            std.log.err("Failed to estimate maximal depth of the network with loop.\nUsing default depth: {d}", .{net_depth});
+            // logger.err("Failed to estimate maximal depth of the network with loop.\nUsing default depth: {d}", .{net_depth}, @src());
             return 1;
         }
 
@@ -125,10 +119,11 @@ const CartPoleGenerationEvaluator = struct {
             net.loadSensors(in);
 
             // activate the network based on the input
-            var res = try net.forwardSteps(net_depth);
+            const res = try net.forwardSteps(allocator, net_depth);
             if (!res) {
                 // if it loops, exit returning only fitness of 1 step
-                logger.err("Failed to activate Network!", .{}, @src());
+                std.log.err("Failed to activate Network!", .{});
+                // logger.err("Failed to activate Network!", .{}, @src());
                 return 1;
             }
 
@@ -155,10 +150,10 @@ const CartPoleGenerationEvaluator = struct {
     //   - four state variables and updates their values by estimating the state
     //   - TAU seconds later.
     fn simulateAction(_: *CartPoleGenerationEvaluator, action: u8, x: *f64, x_dot: *f64, theta: *f64, theta_dot: *f64) void {
-        var x_copy = x.*;
-        var x_dot_copy = x_dot.*;
-        var theta_copy = theta.*;
-        var theta_dot_copy = theta_dot.*;
+        const x_copy = x.*;
+        const x_dot_copy = x_dot.*;
+        const theta_copy = theta.*;
+        const theta_dot_copy = theta_dot.*;
         // The cart pole configuration values
         const gravity: f64 = 9.8;
         const mass_cart: f64 = 1;
@@ -175,14 +170,14 @@ const CartPoleGenerationEvaluator = struct {
             force = force_mag;
         }
 
-        var cos_theta = @cos(theta_copy);
-        var sin_theta = @sin(theta_copy);
+        const cos_theta = @cos(theta_copy);
+        const sin_theta = @sin(theta_copy);
 
-        var temp = (force + pole_mass_length * theta_dot_copy * theta_dot_copy * sin_theta) / total_mass;
+        const temp = (force + pole_mass_length * theta_dot_copy * theta_dot_copy * sin_theta) / total_mass;
 
-        var theta_acc = (gravity * sin_theta - cos_theta * temp) / (length * (four_thirds - mass_pole * cos_theta * cos_theta / total_mass));
+        const theta_acc = (gravity * sin_theta - cos_theta * temp) / (length * (four_thirds - mass_pole * cos_theta * cos_theta / total_mass));
 
-        var x_acc = temp - pole_mass_length * theta_acc * cos_theta / total_mass;
+        const x_acc = temp - pole_mass_length * theta_acc * cos_theta / total_mass;
 
         // update the four state variables, using Euler's method
         x.* = x_copy + tau * x_dot_copy;
@@ -192,31 +187,32 @@ const CartPoleGenerationEvaluator = struct {
     }
 };
 
-pub fn main() !void {
-    var allocator = std.heap.c_allocator;
-    var opts: *Options = try Options.readOptions(allocator, "data/pole1_1000.neat");
-    defer opts.deinit();
+pub fn main(init: std.process.Init) !void {
+    // var gpa = std.heap.DebugAllocator(.{}){};
+    // defer std.debug.assert(gpa.deinit() == .ok);
+    // const allocator = gpa.allocator();
+
+    const allocator = std.heap.smp_allocator;
+    var opts: *Options = try Options.readOptions(allocator, init.io, "data/pole1_1000.neat");
+    defer opts.deinit(allocator);
 
     // initialize Genome
-    var start_genome = try Genome.readFromFile(allocator, "data/pole1startgenes");
-    defer start_genome.deinit();
+    var start_genome = try Genome.readFromFile(allocator, init.io, "data/pole1startgenes");
+    defer start_genome.deinit(allocator);
 
     var experiment = try Experiment.init(allocator, 0);
-    defer experiment.deinit();
-    try experiment.trials.ensureTotalCapacityPrecise(opts.num_runs);
+    defer experiment.deinit(allocator);
+    try experiment.trials.ensureTotalCapacityPrecise(allocator, opts.num_runs);
 
-    var prng = std.rand.DefaultPrng.init(blk: {
-        var seed: u64 = undefined;
-        try std.os.getrandom(std.mem.asBytes(&seed));
-        break :blk seed;
-    });
-    const rand = prng.random();
+    var seed: [8]u8 = undefined;
+    init.io.random(&seed);
+    var prng = std.Random.DefaultPrng.init(std.mem.readInt(u64, &seed, .little));
 
-    var cartpole_evaluator = CartPoleGenerationEvaluator{ .allocator = allocator };
+    var cartpole_evaluator: CartPoleGenerationEvaluator = .{};
 
     const evaluator = GenerationEvaluator.init(&cartpole_evaluator);
 
-    try experiment.execute(allocator, rand, opts, start_genome, evaluator, null);
+    try experiment.execute(allocator, init.io, prng.random(), opts, start_genome, evaluator, null);
 
     // var res = experiment.avgWinnerStats();
 }

@@ -15,43 +15,41 @@ const species_target: usize = 15;
 const species_compat_adjust_freq: usize = 10;
 const use_leo = true;
 
-pub fn main() !void {
-    const allocator = std.heap.c_allocator;
+pub fn main(init: std.process.Init) !void {
+    var gpa = std.heap.DebugAllocator(.{}){};
+    defer std.debug.assert(gpa.deinit() == .ok);
+    const allocator = gpa.allocator();
 
-    // Seed the random-number generator with current time so that
-    // the numbers will be different every time we run.
-    var prng = std.rand.DefaultPrng.init(blk: {
-        var seed: u64 = undefined;
-        try std.os.getrandom(std.mem.asBytes(&seed));
-        break :blk seed;
-    });
-    const rand = prng.random();
+    // const allocator = std.heap.smp_allocator;
+
+    var seed: [8]u8 = undefined;
+    init.io.random(&seed);
+    var prng = std.Random.DefaultPrng.init(std.mem.readInt(u64, &seed, .little));
 
     // Load NEAT options
-    var options = try Options.readFromJSON(allocator, "data/es_hyperneat.json");
-    defer options.deinit();
-    std.debug.print("read options sucessfully; num runs {d}\n", .{options.num_runs});
+    var options = try Options.fromJson(allocator, init.io, "data/es_hyperneat.json");
+    defer options.deinit(allocator);
+    std.log.debug("read options sucessfully; num runs {d}\n", .{options.num_runs});
 
-    var start_genome = try Genome.readFromJSON(allocator, "data/cppn_genome.json");
-    defer start_genome.deinit();
-    std.debug.print("read start_genome sucessfully\n", .{});
+    var start_genome = try Genome.fromJson(allocator, init.io, "data/cppn_genome.json");
+    defer start_genome.deinit(allocator);
+    std.log.debug("read start_genome sucessfully\n", .{});
 
     // Load Modular Retina environment
     var experiment = try Experiment.init(allocator, 0);
-    defer experiment.deinit();
-    try experiment.trials.ensureTotalCapacityPrecise(options.num_runs);
+    defer experiment.deinit(allocator);
+    try experiment.trials.ensureTotalCapacityPrecise(allocator, options.num_runs);
 
     var env = try Environment.init(allocator, try createRetinaDataset(allocator), 4);
-    defer env.deinit();
+    defer env.deinit(allocator);
 
     var gen_eval = RetinaGenerationEvaluator{
         .env = env,
         .num_species_target = species_target,
         .use_leo = use_leo,
         .compat_adjust_freq = species_compat_adjust_freq,
-        .allocator = allocator,
     };
 
     const evaluator = GenerationEvaluator.init(&gen_eval);
-    try experiment.execute(allocator, rand, options, start_genome, evaluator, null);
+    try experiment.execute(allocator, init.io, prng.random(), options, start_genome, evaluator, null);
 }

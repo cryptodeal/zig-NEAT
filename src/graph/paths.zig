@@ -9,14 +9,13 @@ pub fn Between(comptime WeightType: type, comptime NodeType: type) type {
         path: ?std.ArrayList(*NodeType) = null,
         weight: WeightType,
         unique: bool,
-        allocator: std.mem.Allocator,
 
         const Self = @This();
 
+        // TODO (@cryptodeal): maybe there's a more ergonomic way to pass `std.ArrayList`?
         pub fn init(allocator: std.mem.Allocator, path: ?std.ArrayList(*NodeType), wt: WeightType, unique: bool) !*Self {
-            var self: *Self = try allocator.create(Self);
+            const self: *Self = try allocator.create(Self);
             self.* = .{
-                .allocator = allocator,
                 .path = path,
                 .weight = wt,
                 .unique = unique,
@@ -24,11 +23,9 @@ pub fn Between(comptime WeightType: type, comptime NodeType: type) type {
             return self;
         }
 
-        pub fn deinit(self: *Self) void {
-            if (self.path != null) {
-                self.path.?.deinit();
-            }
-            self.allocator.destroy(self);
+        pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
+            if (self.path) |*path| path.deinit(allocator);
+            allocator.destroy(self);
         }
     };
 }
@@ -39,33 +36,28 @@ pub fn AllBetween(comptime WeightType: type, comptime NodeType: type) type {
     return struct {
         paths: ?std.ArrayList(std.ArrayList(*NodeType)) = null,
         weight: WeightType = Inf_Val,
-        allocator: std.mem.Allocator,
 
         const Self = @This();
 
         pub fn init(allocator: std.mem.Allocator) !*Self {
-            var self: *Self = try allocator.create(Self);
-            self.* = .{
-                .allocator = allocator,
-            };
+            const self: *Self = try allocator.create(Self);
+            self.* = .{};
             return self;
         }
 
-        pub fn deinit(self: *Self) void {
-            if (self.paths != null) {
-                for (self.paths.?.items) |p| {
-                    p.deinit();
-                }
-                self.paths.?.deinit();
+        pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
+            if (self.paths) |*paths| {
+                for (paths.items) |*p| p.deinit(allocator);
+                paths.deinit(allocator);
             }
-            self.allocator.destroy(self);
+            allocator.destroy(self);
         }
 
-        pub fn addPath(self: *Self, path: *std.ArrayList(*NodeType)) !void {
+        pub fn addPath(self: *Self, allocator: std.mem.Allocator, path: *std.ArrayList(*NodeType)) !void {
             if (self.paths == null) {
-                self.paths = std.ArrayList(std.ArrayList(*NodeType)).init(self.allocator);
+                self.paths = .empty;
             }
-            try self.paths.?.append(path.*);
+            try self.paths.?.append(allocator, path.*);
         }
     };
 }
@@ -74,47 +66,44 @@ pub fn PathTo(comptime WeightType: type, comptime NodeType: type) type {
     return struct {
         weight: WeightType,
         path: std.ArrayList(*NodeType),
-        allocator: std.mem.Allocator,
 
         const Self = @This();
 
+        // TODO (@cryptodeal): maybe there's a more ergonomic way to pass `std.ArrayList`?
         pub fn init(allocator: std.mem.Allocator, path: *std.ArrayList(*NodeType), weight: WeightType) !*Self {
-            var self: *Self = try allocator.create(Self);
+            const self: *Self = try allocator.create(Self);
             self.* = .{
-                .allocator = allocator,
                 .path = path.*,
                 .weight = weight,
             };
             return self;
         }
 
-        pub fn deinit(self: *Self) void {
-            self.path.deinit();
-            self.allocator.destroy(self);
+        pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
+            self.path.deinit(allocator);
+            allocator.destroy(self);
         }
     };
 }
 
 pub fn Shortest(comptime WeightType: type, comptime IdType: type, comptime NodeType: type) type {
     return struct {
-        const DistType = if (IdType == []const u8) std.StringHashMap(WeightType) else std.AutoHashMap(IdType, WeightType);
-        const PrevType = if (IdType == []const u8) std.StringHashMap(*NodeType) else std.AutoHashMap(IdType, *NodeType);
-        const VerticesMap = if (IdType == []const u8) ?std.StringHashMap(*NodeType) else ?std.AutoHashMap(IdType, *NodeType);
+        const DistType = if (IdType == []const u8) std.StringHashMapUnmanaged(WeightType) else std.AutoHashMapUnmanaged(IdType, WeightType);
+        const PrevType = if (IdType == []const u8) std.StringHashMapUnmanaged(*NodeType) else std.AutoHashMapUnmanaged(IdType, *NodeType);
+        const VerticesMap = if (IdType == []const u8) ?std.StringHashMapUnmanaged(*NodeType) else ?std.AutoHashMapUnmanaged(IdType, *NodeType);
 
         src: *NodeType,
         nodes: VerticesMap,
         dist: DistType,
         prev: PrevType,
         has_negative_cycle: bool = false,
-        allocator: std.mem.Allocator,
 
         const Self = @This();
 
         pub fn init(allocator: std.mem.Allocator, src: *NodeType, dist: DistType, prev: PrevType, vertices: VerticesMap) !*Self {
-            var self: *Self = try allocator.create(Self);
+            const self: *Self = try allocator.create(Self);
             self.* = .{
                 .src = src,
-                .allocator = allocator,
                 .nodes = vertices,
                 .dist = dist,
                 .prev = prev,
@@ -122,10 +111,10 @@ pub fn Shortest(comptime WeightType: type, comptime IdType: type, comptime NodeT
             return self;
         }
 
-        pub fn deinit(self: *Self) void {
-            self.dist.deinit();
-            self.prev.deinit();
-            self.allocator.destroy(self);
+        pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
+            self.dist.deinit(allocator);
+            self.prev.deinit(allocator);
+            allocator.destroy(self);
         }
 
         pub fn from(self: *Self) *NodeType {
@@ -136,34 +125,37 @@ pub fn Shortest(comptime WeightType: type, comptime IdType: type, comptime NodeT
             return self.dist.get(dst).?;
         }
 
-        pub fn pathTo(self: *Self, dst: IdType) !*PathTo(WeightType, NodeType) {
-            var path = std.ArrayList(*NodeType).init(self.allocator);
+        pub fn pathTo(self: *Self, allocator: std.mem.Allocator, dst: IdType) !*PathTo(WeightType, NodeType) {
+            var path: std.ArrayList(*NodeType) = .empty;
             if (!self.nodes.?.contains(dst)) {
-                std.debug.print("Vertice not found in graph", .{});
+                std.log.debug("Vertice not found in graph\n", .{});
                 return error.VertexNotFound;
             }
             var dest = self.nodes.?.get(dst).?;
-            var from_n = self.nodes.?.get(self.src.id).?;
-            try path.append(self.nodes.?.get(dst).?);
+            const from_n = self.nodes.?.get(self.src.id).?;
+            try path.append(allocator, dest);
             // var weight: WeightType = 99999999;
-            var n = self.nodes.?.count();
+            // TODO (@cryptodeal): verify that we actually need to check for negative cycles
+            // previously implementation typed `n: u32`, which makes `n < 0` impossible. Fixed
+            // this bug, but the `n < 0` check might be unreachable?
+            var n: i64 = @intCast(self.nodes.?.count());
             while (dest.id != from_n.id) {
                 dest = self.prev.get(dest.id).?;
-                try path.append(dest);
+                try path.append(allocator, dest);
                 if (n < 0) {
-                    std.debug.print("path: unexpected negative cycle", .{});
+                    std.log.debug("path: unexpected negative cycle\n", .{});
                     return error.NegativeWeightCycle;
                 }
                 n -= 1;
             }
             std.mem.reverse(*NodeType, path.items);
-            return PathTo(WeightType, NodeType).init(self.allocator, &path, self.dist.get(dst).?);
+            return .init(allocator, &path, self.dist.get(dst).?);
         }
     };
 }
 
 pub fn ShortestAlts(comptime IdType: type, comptime WeightType: type, comptime NodeType: type) type {
-    const Inf_Val = comptime getInfValue(WeightType);
+    const Inf_Val = getInfValue(WeightType);
 
     return struct {
         src: *NodeType,
@@ -176,37 +168,28 @@ pub fn ShortestAlts(comptime IdType: type, comptime WeightType: type, comptime N
 
         const Self = @This();
 
-        pub fn init(allocator: std.Mem.Allocator, src: *NodeType, N: usize) !*Self {
-            var alt = try allocator.create(Self);
-            var next = try allocator.alloc(?std.ArrayList(usize), N);
-            var dist = try allocator.alloc(WeightType, N);
-            var i: usize = 0;
-            while (i < N) : (i += 1) {
-                next[i] = null;
-                dist[i] = Inf_Val;
-            }
+        pub fn init(allocator: std.mem.Allocator, src: *NodeType, N: usize) !*Self {
+            const alt = try allocator.create(Self);
             alt.* = .{
                 .src = src,
                 .nodes = try allocator.alloc(*NodeType, N),
-                .next = next,
-                .dist = dist,
+                .next = try allocator.alloc(?std.ArrayList(usize), N),
+                .dist = try allocator.alloc(WeightType, N),
                 .N = N,
-                .index_of = if (IdType == []const u8) std.StringHashMap(usize).init(allocator) else std.AutoHashMap(IdType, usize).init(allocator),
+                .index_of = .empty,
             };
+            @memset(alt.next, null);
+            @memset(alt.dist, Inf_Val);
             return alt;
         }
 
-        pub fn deinit(self: *Self) void {
-            self.index_of.deinit();
-            self.allocator.free(self.nodes);
-            self.allocator.free(self.dist);
-            for (self.next) |n| {
-                if (n != null) {
-                    n.?.deinit();
-                }
-            }
-            self.allocator.free(self.next);
-            self.allocator.destroy(self);
+        pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
+            self.index_of.deinit(allocator);
+            allocator.free(self.nodes);
+            allocator.free(self.dist);
+            for (0..self.next.len) |i| if (self.next[i]) |*a| a.deinit(allocator);
+            allocator.free(self.next);
+            allocator.destroy(self);
         }
     };
 }
@@ -215,7 +198,6 @@ pub fn AllShortest(comptime IdType: type, comptime WeightType: type, comptime No
     const Inf_Val = comptime getInfValue(WeightType);
 
     return struct {
-        allocator: std.mem.Allocator,
         N: usize,
         nodes: []*NodeType,
         dist: [][]WeightType,
@@ -226,112 +208,87 @@ pub fn AllShortest(comptime IdType: type, comptime WeightType: type, comptime No
         const Self = @This();
 
         pub fn init(allocator: std.mem.Allocator, N: usize, forward: bool) !*Self {
-            var self: *Self = try allocator.create(Self);
-            var dist: [][]WeightType = try allocator.alloc([]WeightType, N);
-            for (dist, 0..) |_, i| {
-                var arr = try allocator.alloc(WeightType, N);
-                for (arr) |*x| x.* = Inf_Val;
-                dist[i] = arr;
-            }
-
-            var next = try allocator.alloc(?std.ArrayList(usize), N * N);
-            for (next) |*x| x.* = null;
-
+            const self: *Self = try allocator.create(Self);
             self.* = .{
-                .allocator = allocator,
                 .nodes = try allocator.alloc(*NodeType, N),
-                .dist = dist,
+                .dist = try allocator.alloc([]WeightType, N),
                 .N = N,
-                .index_of = if (IdType == []const u8) std.StringHashMap(usize).init(allocator) else std.AutoHashMap(IdType, usize).init(allocator),
-                .next = next,
+                .index_of = .empty,
+                .next = try allocator.alloc(?std.ArrayList(usize), N * N),
                 .forward = forward,
             };
+            for (self.dist) |*d| {
+                d.* = try allocator.alloc(WeightType, N);
+                @memset(d.*, Inf_Val);
+            }
+            @memset(self.next, null);
             return self;
         }
 
-        pub fn deinit(self: *Self) void {
-            for (self.dist) |arr| {
-                self.allocator.free(arr);
-            }
-            self.allocator.free(self.dist);
-            for (self.next) |arr| {
-                if (arr != null) {
-                    arr.?.deinit();
-                }
-            }
-            self.allocator.free(self.next);
-            self.allocator.free(self.nodes);
-            self.index_of.deinit();
-            self.allocator.destroy(self);
+        pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
+            for (self.dist) |arr| allocator.free(arr);
+            allocator.free(self.dist);
+            for (0..self.next.len) |i| if (self.next[i]) |*arr| arr.deinit(allocator);
+            allocator.free(self.next);
+            allocator.free(self.nodes);
+            self.index_of.deinit(allocator);
+            allocator.destroy(self);
         }
 
-        pub fn at(self: *Self, src: usize, dst: usize) !std.ArrayList(usize) {
-            var og = self.next[src + dst * self.nodes.len];
-            if (og == null) {
-                return std.ArrayList(usize).init(self.allocator);
-            }
-            return og.?.clone();
+        pub fn at(self: *Self, allocator: std.mem.Allocator, src: usize, dst: usize) ![]usize {
+            if (self.next[src + dst * self.nodes.len]) |og| {
+                return allocator.dupe(usize, og.items);
+            } else return &.{};
         }
 
-        pub fn set(self: *Self, src: usize, dst: usize, wt: WeightType, mid: std.ArrayList(usize)) void {
+        pub fn set(self: *Self, allocator: std.mem.Allocator, src: usize, dst: usize, wt: WeightType, mid: []usize) void {
             self.dist[src][dst] = wt;
-            if (self.next[src + dst * self.nodes.len] != null) {
-                self.next[src + dst * self.nodes.len].?.deinit();
+            if (self.next[src + dst * self.nodes.len]) |*v| {
+                v.deinit(allocator);
             }
-            self.next[src + dst * self.nodes.len] = mid;
+            self.next[src + dst * self.nodes.len] = .fromOwnedSlice(mid);
         }
 
-        pub fn add(self: *Self, src: usize, dst: usize, mid: std.ArrayList(usize)) !void {
-            defer mid.deinit();
-            loop: for (mid.items) |k| {
+        pub fn add(self: *Self, allocator: std.mem.Allocator, src: usize, dst: usize, mid: []const usize) !void {
+            loop: for (mid) |k| {
                 for (self.next[src + dst * self.nodes.len].?.items) |v| {
-                    if (k == v) {
-                        continue :loop;
-                    }
+                    if (k == v) continue :loop;
                 }
-                try self.next[src + dst * self.nodes.len].?.append(k);
+                try self.next[src + dst * self.nodes.len].?.append(allocator, k);
             }
         }
 
         pub fn weight(self: *Self, src: IdType, dst: IdType) WeightType {
-            var from = self.index_of.get(src);
-            var to = self.index_of.get(dst);
+            const from = self.index_of.get(src);
+            const to = self.index_of.get(dst);
             if (from == null or to == null) {
                 return Inf_Val;
             }
             return self.dist[from.?][to.?];
         }
 
-        pub fn between(self: *Self, src: IdType, dst: IdType) !*Between(WeightType, NodeType) {
-            var prng = std.rand.DefaultPrng.init(blk: {
-                var seed: u64 = undefined;
-                try std.os.getrandom(std.mem.asBytes(&seed));
-                break :blk seed;
-            });
-            const rand = prng.random();
+        pub fn between(self: *Self, allocator: std.mem.Allocator, rand: std.Random, src: IdType, dst: IdType) !*Between(WeightType, NodeType) {
             var from = self.index_of.get(src);
             var to = self.index_of.get(dst);
-            var test_path = try self.at(from.?, to.?);
-            defer test_path.deinit();
-            if (from == null or to == null or test_path.items.len == 0) {
+            const test_path = try self.at(allocator, from.?, to.?);
+            defer allocator.free(test_path);
+            if (from == null or to == null or test_path.len == 0) {
                 if (src == dst) {
-                    var path = std.ArrayList(*NodeType).init(self.allocator);
-                    try path.append(self.nodes[from.?]);
-                    return Between(WeightType, NodeType).init(self.allocator, path, 0, true);
+                    var path: std.ArrayList(*NodeType) = .empty;
+                    try path.append(allocator, self.nodes[from.?]);
+                    return .init(allocator, path, 0, true);
                 }
-                return Between(WeightType, NodeType).init(self.allocator, null, Inf_Val, false);
+                return .init(allocator, null, Inf_Val, false);
             }
 
-            var wt: WeightType = self.dist[from.?][to.?];
+            const wt = self.dist[from.?][to.?];
             if (wt == -Inf_Val) {
-                return Between(WeightType, NodeType).init(self.allocator, null, wt, false);
+                return .init(allocator, null, wt, false);
             }
 
-            var seen = try self.allocator.alloc(i64, self.nodes.len);
-            defer self.allocator.free(seen);
-            for (seen, 0..) |_, i| {
-                seen[i] = -1;
-            }
+            var seen = try allocator.alloc(i64, self.nodes.len);
+            defer allocator.free(seen);
+            @memset(seen, -1);
 
             var n: *NodeType = undefined;
             if (self.forward) {
@@ -342,27 +299,27 @@ pub fn AllShortest(comptime IdType: type, comptime WeightType: type, comptime No
                 seen[to.?] = 0;
             }
 
-            var path = std.ArrayList(*NodeType).init(self.allocator);
-            try path.append(n);
+            var path: std.ArrayList(*NodeType) = .empty;
+            try path.append(allocator, n);
             var unique = true;
 
             var next: usize = undefined;
             while (from.? != to.?) {
-                var c: std.ArrayList(usize) = try self.at(from.?, to.?);
-                defer c.deinit();
-                if (c.items.len != 1) {
+                const c = try self.at(allocator, from.?, to.?);
+                defer allocator.free(c);
+                if (c.len != 1) {
                     unique = false;
-                    next = c.items[rand.uintLessThan(usize, c.items.len)];
+                    next = c[rand.uintLessThan(usize, c.len)];
                 } else {
-                    next = c.items[0];
+                    next = c[0];
                 }
                 if (seen[next] >= 0) {
-                    try path.resize(@as(usize, @intCast(seen[next])));
+                    try path.resize(allocator, @as(usize, @intCast(seen[next])));
                     // TODO: verify next line is not necessary
                     // path.items = path.items[0..seen[next]];
                 }
                 seen[next] = @as(i64, @intCast(path.items.len));
-                try path.append(self.nodes[next]);
+                try path.append(allocator, self.nodes[next]);
                 if (self.forward) {
                     from = next;
                 } else {
@@ -372,24 +329,24 @@ pub fn AllShortest(comptime IdType: type, comptime WeightType: type, comptime No
             if (!self.forward) {
                 std.mem.reverse(*NodeType, path.items);
             }
-            return Between(WeightType, NodeType).init(self.allocator, path, wt, unique);
+            return .init(allocator, path, wt, unique);
         }
 
-        fn allBetweenCb(res: *AllBetween(WeightType, NodeType), path: *std.ArrayList(*NodeType)) !void {
-            try res.addPath(path);
+        fn allBetweenCb(allocator: std.mem.Allocator, res: *AllBetween(WeightType, NodeType), path: *std.ArrayList(*NodeType)) !void {
+            try res.addPath(allocator, path);
         }
 
-        pub fn allBetween(self: *Self, src: IdType, dst: IdType) !*AllBetween(WeightType, NodeType) {
-            var res = try AllBetween(WeightType, NodeType).init(self.allocator);
-            var from = self.index_of.get(src);
-            var to = self.index_of.get(dst);
-            var test_path = try self.at(from.?, to.?);
-            defer test_path.deinit();
-            if (from == null or to == null or test_path.items.len == 0) {
+        pub fn allBetween(self: *Self, allocator: std.mem.Allocator, src: IdType, dst: IdType) !*AllBetween(WeightType, NodeType) {
+            var res: *AllBetween(WeightType, NodeType) = try .init(allocator);
+            const from = self.index_of.get(src);
+            const to = self.index_of.get(dst);
+            const test_path = try self.at(allocator, from.?, to.?);
+            defer allocator.free(test_path);
+            if (from == null or to == null or test_path.len == 0) {
                 if (src == dst) {
-                    var path = std.ArrayList(*NodeType).init(self.allocator);
-                    try path.append(self.nodes[from.?]);
-                    try res.addPath(&path);
+                    var path: std.ArrayList(*NodeType) = .empty;
+                    try path.append(allocator, self.nodes[from.?]);
+                    try res.addPath(allocator, &path);
                     res.weight = 0;
                     return res;
                 }
@@ -402,50 +359,44 @@ pub fn AllShortest(comptime IdType: type, comptime WeightType: type, comptime No
             } else {
                 n = self.nodes[to.?];
             }
-            var seen = try self.allocator.alloc(bool, self.N);
-            defer self.allocator.free(seen);
+            const seen = try allocator.alloc(bool, self.N);
+            defer allocator.free(seen);
 
-            var path: std.ArrayList(*NodeType) = std.ArrayList(*NodeType).init(self.allocator);
-            try path.append(n);
+            var path: std.ArrayList(*NodeType) = .empty;
+            try path.append(allocator, n);
 
-            try self.all_between(from.?, to.?, seen, &path, res, allBetweenCb);
+            try self.allBetweenImpl(allocator, from.?, to.?, seen, &path, res, allBetweenCb);
 
             return res;
         }
 
-        fn all_between(self: *Self, from: usize, to: usize, seen: []bool, path: ?*std.ArrayList(*NodeType), res: *AllBetween(WeightType, NodeType), comptime func: fn (*AllBetween(WeightType, NodeType), *std.ArrayList(*NodeType)) std.mem.Allocator.Error!void) !void {
+        fn allBetweenImpl(self: *Self, allocator: std.mem.Allocator, from: usize, to: usize, seen: []bool, path: ?*std.ArrayList(*NodeType), res: *AllBetween(WeightType, NodeType), func: *const fn (std.mem.Allocator, *AllBetween(WeightType, NodeType), *std.ArrayList(*NodeType)) std.mem.Allocator.Error!void) !void {
             if (self.forward) {
                 seen[from] = true;
             } else {
                 seen[to] = true;
             }
             if (from == to) {
-                if (path == null) {
+                if (path) |p| {
+                    if (!self.forward) std.mem.reverse(*NodeType, p.items);
+                    try func(allocator, res, p);
+                    if (!self.forward) std.mem.reverse(*NodeType, p.items);
                     return;
-                }
-                if (!self.forward) {
-                    std.mem.reverse(*NodeType, path.?.*.items);
-                }
-                try func(res, path.?);
-                if (!self.forward) {
-                    std.mem.reverse(*NodeType, path.?.*.items);
-                }
-                return;
+                } else return;
             }
             var first = true;
-            var seen_work: ?[]bool = null;
-            var p_at = try self.at(from, to);
-            var used_path: std.ArrayList(*NodeType) = undefined;
+            var seen_work: []bool = &.{};
+            defer allocator.free(seen_work);
+            const p_at = try self.at(allocator, from, to);
+            defer allocator.free(p_at);
+            var used_path: std.ArrayList(*NodeType) = .empty;
             var src: usize = from;
             var dst: usize = to;
-            defer p_at.deinit();
-            for (p_at.items) |n| {
-                if (seen[n]) {
-                    continue;
-                }
+            for (p_at) |n| {
+                if (seen[n]) continue;
                 if (first) {
-                    used_path = try path.?.*.clone();
-                    seen_work = try self.allocator.alloc(bool, self.N);
+                    used_path = try path.?.*.clone(allocator);
+                    seen_work = try allocator.alloc(bool, self.N);
                     first = false;
                 }
                 if (self.forward) {
@@ -453,14 +404,11 @@ pub fn AllShortest(comptime IdType: type, comptime WeightType: type, comptime No
                 } else {
                     dst = n;
                 }
-                @memcpy(seen_work.?, seen);
-                try used_path.append(self.nodes[n]);
-                try self.all_between(src, dst, seen_work.?, &used_path, res, func);
+                @memcpy(seen_work, seen);
+                try used_path.append(allocator, self.nodes[n]);
+                try self.allBetweenImpl(allocator, src, dst, seen_work, &used_path, res, func);
             }
-            path.?.*.deinit();
-            if (seen_work != null) {
-                self.allocator.free(seen_work.?);
-            }
+            path.?.*.deinit(allocator);
         }
     };
 }

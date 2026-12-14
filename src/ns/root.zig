@@ -27,23 +27,21 @@ pub const NoveltyArchiveOptions = struct {
     fittest_allowed_size: usize = fittest_allowed_size,
     /// The minimal number of seed novelty items to start from
     archive_seed_amount: usize = archive_seed_amount,
-    /// Holds reference to underlying allocator, which is used to
-    /// free memory when `deinit` is called.
-    allocator: std.mem.Allocator = undefined,
 
     /// Initialize NoveltyArchiveOptions with default values.
     pub fn init(allocator: std.mem.Allocator) !*NoveltyArchiveOptions {
-        var self = try allocator.create(NoveltyArchiveOptions);
-        self.* = .{ .allocator = allocator };
+        const self = try allocator.create(NoveltyArchiveOptions);
+        self.* = .{};
         return self;
     }
 
     /// Frees all associated memory.
-    pub fn deinit(self: *NoveltyArchiveOptions) void {
-        self.allocator.destroy(self);
+    pub fn deinit(self: *NoveltyArchiveOptions, allocator: std.mem.Allocator) void {
+        allocator.destroy(self);
     }
 };
 
 test {
-    std.testing.refAllDecls(@This());
+    _ = @import("novelty_archive.zig");
+    _ = @import("novelty_item.zig");
 }

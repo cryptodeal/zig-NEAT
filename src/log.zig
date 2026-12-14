@@ -1,81 +1,175 @@
-//! Wraps `std.log` to provide granular control of logging output.
-
 const std = @import("std");
+const builtin = @import("builtin");
 
-pub const NeatLogger = @This();
+pub const Level = enum {
+    /// Error: something has gone wrong. This might be recoverable or might
+    /// be followed by the program exiting.
+    err,
+    /// Warning: it is uncertain if something has gone wrong or not, but the
+    /// circumstances would be worth investigating.
+    warn,
+    /// Info: general messages about the state of the program.
+    info,
+    /// Debug: messages only useful for debugging.
+    debug,
 
-pub fn log_fn(
-    comptime level: std.log.Level,
-    comptime scope: @TypeOf(.EnumLiteral),
+    /// Returns a string literal of the given level in full text form.
+    pub fn asText(comptime self: Level) []const u8 {
+        return switch (self) {
+            .err => "error",
+            .warn => "warning",
+            .info => "info",
+            .debug => "debug",
+        };
+    }
+};
+
+/// The default log level is based on build mode.
+pub const default_level: Level = switch (builtin.mode) {
+    .debug => .debug,
+    .safe, .fast, .small => .info,
+};
+
+pub const ScopeLevel = struct {
+    scope: @EnumLiteral(),
+    level: Level,
+};
+
+fn log(
+    comptime level: Level,
+    comptime scope: @EnumLiteral(),
     comptime format: []const u8,
     args: anytype,
 ) void {
-    _ = scope;
-    const prefix = "[" ++ comptime level.asText() ++ "] ";
-    std.debug.getStderrMutex().lock();
-    defer std.debug.getStderrMutex().unlock();
-    const stderr = std.io.getStdErr().writer();
-    nosuspend stderr.print(prefix ++ format ++ "\n", args) catch return;
+    if (comptime !logEnabled(level, scope)) return;
+
+    std.options.logFn(level, scope, format, args);
 }
 
-/// Specifies logger output level.
-log_level: std.log.Level = std.log.Level.err,
+/// Determine if a specific log message level and scope combination are enabled for logging.
+pub fn logEnabled(comptime level: Level, comptime scope: @EnumLiteral()) bool {
+    inline for (std.options.log_scope_levels) |scope_level| {
+        if (scope_level.scope == scope) return @backingInt(level) <= @backingInt(scope_level.level);
+    }
+    return @backingInt(level) <= @backingInt(std.options.log_level);
+}
 
-/// output messages with `std.log.Level.debug` and up
-pub fn debug(self: *NeatLogger, comptime msg: []const u8, args: anytype, src: ?std.builtin.SourceLocation) void {
-    if (@intFromEnum(self.log_level) >= @intFromEnum(std.log.Level.debug)) {
-        if (src != null) {
-            std.log.debug("({s}:{d}) " ++ msg, .{ src.?.file, src.?.line } ++ args);
-        } else {
-            std.log.debug(msg, args);
+pub const terminalMode = std.Options.logTerminalMode;
+
+pub fn defaultTerminalMode() std.Io.Terminal.Mode {
+    const stderr = std.debug.lockStderr(&.{}).terminal();
+    std.debug.unlockStderr();
+    return stderr.mode;
+}
+
+/// The default implementation for the log function. Custom log functions may
+/// forward log messages to this function.
+///
+/// Uses a 64-byte buffer for formatted printing which is flushed before this
+/// function returns.
+pub fn defaultLog(
+    comptime level: Level,
+    comptime scope: @EnumLiteral(),
+    comptime format: []const u8,
+    args: anytype,
+) void {
+    const io = std.Options.debug_io;
+    const prev = io.swapCancelProtection(.blocked);
+    defer _ = io.swapCancelProtection(prev);
+    var buffer: [64]u8 = undefined;
+    const stderr = std.debug.lockStderr(&buffer).terminal();
+    defer std.debug.unlockStderr();
+    return defaultLogFileTerminal(level, scope, format, args, stderr) catch {};
+}
+
+pub fn defaultLogFileTerminal(
+    comptime level: Level,
+    comptime scope: @EnumLiteral(),
+    comptime format: []const u8,
+    args: anytype,
+    t: std.Io.Terminal,
+) std.Io.Writer.Error!void {
+    t.setColor(switch (level) {
+        .err => .red,
+        .warn => .yellow,
+        .info => .green,
+        .debug => .magenta,
+    }) catch {};
+    t.setColor(.bold) catch {};
+    try t.writer.writeAll(level.asText());
+    t.setColor(.reset) catch {};
+    t.setColor(.dim) catch {};
+    t.setColor(.bold) catch {};
+    if (scope != .default) try t.writer.print("({t})", .{scope});
+    try t.writer.writeAll(": ");
+    t.setColor(.reset) catch {};
+    try t.writer.print(format ++ "\n", args);
+}
+
+/// Returns a scoped logging namespace that logs all messages using the scope
+/// provided here.
+pub fn scoped(comptime scope: @EnumLiteral()) type {
+    return struct {
+        /// Log an error message. This log level is intended to be used
+        /// when something has gone wrong. This might be recoverable or might
+        /// be followed by the program exiting.
+        pub fn err(
+            comptime format: []const u8,
+            args: anytype,
+        ) void {
+            @branchHint(.cold);
+            log(.err, scope, format, args);
         }
-    }
-}
 
-/// output messages with `std.log.Level.err` and up
-pub fn err(self: *NeatLogger, comptime msg: []const u8, args: anytype, src: ?std.builtin.SourceLocation) void {
-    if (@intFromEnum(self.log_level) >= @intFromEnum(std.log.Level.err)) {
-        if (src != null) {
-            std.log.err("({s}:{d}) " ++ msg, .{ src.?.file, src.?.line } ++ args);
-        } else {
-            std.log.err(msg, args);
+        /// Log a warning message. This log level is intended to be used if
+        /// it is uncertain whether something has gone wrong or not, but the
+        /// circumstances would be worth investigating.
+        pub fn warn(
+            comptime format: []const u8,
+            args: anytype,
+        ) void {
+            log(.warn, scope, format, args);
         }
-    }
-}
 
-/// output messages with `std.log.Level.info` and up
-pub fn info(self: *NeatLogger, comptime msg: []const u8, args: anytype, src: ?std.builtin.SourceLocation) void {
-    if (@intFromEnum(self.log_level) >= @intFromEnum(std.log.Level.info)) {
-        if (src != null) {
-            std.log.info("({s}:{d}) " ++ msg, .{ src.?.file, src.?.line } ++ args);
-        } else {
-            std.log.info(msg, args);
+        /// Log an info message. This log level is intended to be used for
+        /// general messages about the state of the program.
+        pub fn info(
+            comptime format: []const u8,
+            args: anytype,
+        ) void {
+            log(.info, scope, format, args);
         }
-    }
-}
 
-/// output messages with `std.log.Level.warn` and up
-pub fn warn(self: *NeatLogger, comptime msg: []const u8, args: anytype, src: ?std.builtin.SourceLocation) void {
-    if (@intFromEnum(self.log_level) >= @intFromEnum(std.log.Level.warn)) {
-        if (src != null) {
-            std.log.warn("({s}:{d}) " ++ msg, .{ src.?.file, src.?.line } ++ args);
-        } else {
-            std.log.warn(msg, args);
+        /// Log a debug message. This log level is intended to be used for
+        /// messages which are only useful for debugging.
+        pub fn debug(
+            comptime format: []const u8,
+            args: anytype,
+        ) void {
+            log(.debug, scope, format, args);
         }
-    }
+    };
 }
 
-/// Initializes NeatLogger (and set log level).
-pub fn init(self: *NeatLogger, level: []const u8) !void {
-    if (std.mem.eql(u8, level, std.log.Level.err.asText())) {
-        self.log_level = std.log.Level.err;
-    } else if (std.mem.eql(u8, level, std.log.Level.warn.asText())) {
-        self.log_level = std.log.Level.warn;
-    } else if (std.mem.eql(u8, level, std.log.Level.info.asText())) {
-        self.log_level = std.log.Level.info;
-    } else if (std.mem.eql(u8, level, std.log.Level.debug.asText())) {
-        self.log_level = std.log.Level.debug;
-    } else {
-        return error.NeatLoggerInvalidLogLevel;
-    }
-}
+pub const default_log_scope = .default;
+
+/// The default scoped logging namespace.
+pub const default = scoped(default_log_scope);
+
+/// Log an error message using the default scope. This log level is intended to
+/// be used when something has gone wrong. This might be recoverable or might
+/// be followed by the program exiting.
+pub const err = default.err;
+
+/// Log a warning message using the default scope. This log level is intended
+/// to be used if it is uncertain whether something has gone wrong or not, but
+/// the circumstances would be worth investigating.
+pub const warn = default.warn;
+
+/// Log an info message using the default scope. This log level is intended to
+/// be used for general messages about the state of the program.
+pub const info = default.info;
+
+/// Log a debug message using the default scope. This log level is intended to
+/// be used for messages which are only useful for debugging.
+pub const debug = default.debug;

@@ -13,15 +13,13 @@ const Experiment = zig_neat.experiment.Experiment;
 const Generation = zig_neat.experiment.Generation;
 const NodeActivationType = zig_neat.math.NodeActivationType;
 
-var logger = NeatLogger{ .log_level = std.log.Level.info };
-
 const fitness_threshold: f64 = 15.5;
 
 const XorGenerationEvaluator = struct {
-    pub fn generationEvaluate(self: *XorGenerationEvaluator, opts: *Options, pop: *Population, epoch: *Generation) !void {
+    pub fn generationEvaluate(_: *XorGenerationEvaluator, allocator: std.mem.Allocator, _: std.Io, _: std.Random, opts: *Options, pop: *Population, epoch: *Generation) !void {
         // Evaluate each organism on a test
         for (pop.organisms.items) |org| {
-            var res = try self.orgEval(org);
+            const res = try orgEval(allocator, org);
 
             if (res and (epoch.champion == null or org.fitness > epoch.champion.?.fitness)) {
                 epoch.solved = true;
@@ -37,26 +35,28 @@ const XorGenerationEvaluator = struct {
         }
 
         // Fill statistics about current epoch
-        try epoch.fillPopulationStatistics(pop);
+        try epoch.fillPopulationStatistics(allocator, pop);
 
         // TODO: Only print to file every print_every generation
 
         if (epoch.solved) {
             // print winner organism
             var org: *Organism = epoch.champion.?;
-            std.debug.print("Winner organism fitness: {d}\n", .{org.fitness});
+            std.log.debug("Winner organism fitness: {d}\n", .{org.fitness});
+            // std.log.debug("Winner organism fitness: {d}\n", .{org.fitness});
 
-            var depth = try org.phenotype.?.maxActivationDepthCapped(0);
-            std.debug.print("Activation depth of the winner: {d}\n", .{depth});
+            const depth = try org.phenotype.?.maxActivationDepthCapped(0);
+            std.log.debug("Activation depth of the winner: {d}\n", .{depth});
+            // std.log.debug("Activation depth of the winner: {d}\n", .{depth});
 
             // TODO: write winner's genome to file (not implemented yet)
         }
     }
 
-    pub fn orgEval(_: *XorGenerationEvaluator, organism: *Organism) !bool {
+    pub fn orgEval(allocator: std.mem.Allocator, organism: *Organism) !bool {
         // The four possible input combinations to xor
         // The first number is for biasing
-        var in = [4][3]f64{
+        const in = [4][3]f64{
             [3]f64{ 1.0, 0.0, 0.0 },
             [3]f64{ 1.0, 0.0, 1.0 },
             [3]f64{ 1.0, 1.0, 0.0 },
@@ -64,9 +64,10 @@ const XorGenerationEvaluator = struct {
         };
 
         // The max depth of the network to be activated
-        var net_depth = try organism.phenotype.?.maxActivationDepthCapped(0);
+        const net_depth = try organism.phenotype.?.maxActivationDepthCapped(0);
         if (net_depth == 0) {
-            logger.err("Network depth: {d} for organism: {d}", .{ net_depth, organism.genotype.id }, @src());
+            std.log.err("Network depth: {d} for organism: {d}\n", .{ net_depth, organism.genotype.id });
+            // logger.err("Network depth: {d} for organism: {d}\n", .{ net_depth, organism.genotype.id }, @src());
             return false;
         }
 
@@ -82,8 +83,9 @@ const XorGenerationEvaluator = struct {
             organism.phenotype.?.loadSensors(&input);
 
             // Use depth to ensure full relaxation
-            success = organism.phenotype.?.forwardSteps(net_depth) catch {
-                logger.err("Failed to activate network at call to `forwardSteps`", .{}, @src());
+            success = organism.phenotype.?.forwardSteps(allocator, net_depth) catch {
+                std.log.err("Failed to activate network at call to `forwardSteps`\n", .{});
+                // logger.err("Failed to activate network at call to `forwardSteps`\n", .{}, @src());
                 return false;
             };
 
@@ -95,8 +97,8 @@ const XorGenerationEvaluator = struct {
 
         if (success) {
             // Mean Squared Error
-            var error_sum: f64 = @fabs(out[0]) + @fabs(1 - out[1]) + @fabs(1 - out[2]) + @fabs(out[3]); // ideal == 0
-            var target: f64 = 4 - error_sum;
+            const error_sum: f64 = @abs(out[0]) + @abs(1 - out[1]) + @abs(1 - out[2]) + @abs(out[3]); // ideal == 0
+            const target: f64 = 4 - error_sum;
             organism.fitness = std.math.pow(f64, 4 - error_sum, 2);
             organism.error_value = std.math.pow(f64, 4 - target, 2);
         } else {
@@ -107,7 +109,8 @@ const XorGenerationEvaluator = struct {
 
         if (organism.fitness > fitness_threshold) {
             organism.is_winner = true;
-            std.debug.print(">>>> Output activations: {any}\n", .{out});
+            std.log.debug(">>>> Output activations: {any}\n", .{out});
+            // std.log.debug(">>>> Output activations: {any}\n", .{out});
         } else {
             organism.is_winner = false;
         }
@@ -116,34 +119,36 @@ const XorGenerationEvaluator = struct {
     }
 };
 
-pub fn main() !void {
-    var arena = std.heap.ArenaAllocator.init(std.heap.raw_c_allocator);
-    const allocator = arena.allocator();
-    var opts: *Options = try Options.readOptions(allocator, "data/basic_xor.neat");
-    defer opts.deinit();
+pub fn main(init: std.process.Init) !void {
+    // var gpa = std.heap.DebugAllocator(.{}){};
+    // defer std.debug.assert(gpa.deinit() == .ok);
+    // const allocator = gpa.allocator();
+
+    const allocator = std.heap.smp_allocator;
+    var opts: *Options = try Options.readOptions(allocator, init.io, "data/basic_xor.neat");
+    defer opts.deinit(allocator);
 
     // initialize Genome from file
-    var start_genome = try Genome.readFromFile(allocator, "data/xorstartgenes");
-    defer start_genome.deinit();
+    var start_genome = try Genome.readFromFile(allocator, init.io, "data/xorstartgenes");
+    defer start_genome.deinit(allocator);
 
     var experiment = try Experiment.init(allocator, 0);
-    defer experiment.deinit();
-    try experiment.trials.ensureTotalCapacityPrecise(opts.num_runs);
+    defer experiment.deinit(allocator);
+    try experiment.trials.ensureTotalCapacityPrecise(allocator, opts.num_runs);
 
-    var xor_evaluator = XorGenerationEvaluator{};
+    var xor_evaluator: XorGenerationEvaluator = .{};
 
     const evaluator = GenerationEvaluator.init(&xor_evaluator);
 
-    var prng = std.rand.DefaultPrng.init(blk: {
-        var seed: u64 = undefined;
-        try std.os.getrandom(std.mem.asBytes(&seed));
-        break :blk seed;
-    });
-    const rand = prng.random();
+    var seed: [8]u8 = undefined;
+    init.io.random(&seed);
+    var prng = std.Random.DefaultPrng.init(std.mem.readInt(u64, &seed, .little));
 
-    try experiment.execute(allocator, rand, opts, start_genome, evaluator, null);
+    try experiment.execute(allocator, init.io, prng.random(), opts, start_genome, evaluator, null);
 
-    // var res = experiment.avgWinnerStats();
-    var avg_epoch_duration = experiment.avgEpochDuration();
-    std.debug.print("avg_epoch_duration: {d}\n", .{avg_epoch_duration});
+    const res = experiment.avgWinnerStats();
+    std.log.info("avg_winner_stats: {any}\n", .{res});
+    const avg_epoch_duration = experiment.avgEpochDuration();
+    std.log.debug("avg_epoch_duration: {d}\n", .{avg_epoch_duration});
+    // std.log.debug("avg_epoch_duration: {d}\n", .{avg_epoch_duration});
 }

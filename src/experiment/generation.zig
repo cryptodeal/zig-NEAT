@@ -1,19 +1,16 @@
 const std = @import("std");
-const neat_organism = @import("../genetics/organism.zig");
-const neat_population = @import("../genetics/population.zig");
-const floats = @import("floats.zig");
 
-const fitnessComparison = neat_organism.fitnessComparison;
-const Population = neat_population.Population;
-const Organism = neat_organism.Organism;
-const mean = floats.mean;
+const fitnessComparison = @import("../genetics/organism.zig").fitnessComparison;
+const Population = @import("../genetics/population.zig").Population;
+const Organism = @import("../genetics/organism.zig").Organism;
+const mean = @import("floats.zig").mean;
 
 /// Generation represents execution results of one generation.
 pub const Generation = struct {
     /// The generation Id for this epoch.
     id: usize,
     /// The time when epoch was evaluated.
-    executed: std.time.Instant = undefined,
+    executed: std.Io.Timestamp = undefined,
     /// The elapsed time between generation execution start and finish.
     duration: u64 = undefined,
     /// The best organism of the best species (probably successful solver if Solved flag set).
@@ -40,42 +37,38 @@ pub const Generation = struct {
 
     /// The Id of Trial this Generation was evaluated in.
     trial_id: usize,
-    /// Holds reference to underlying allocator, which is used to
-    /// free memory when `deinit` is called.
-    allocator: std.mem.Allocator,
 
     /// Initializes a new Generation.
     pub fn init(allocator: std.mem.Allocator, id: usize, trial_id: usize) !*Generation {
-        var self: *Generation = try allocator.create(Generation);
+        const self: *Generation = try allocator.create(Generation);
         self.* = .{
             .id = id,
             .trial_id = trial_id,
-            .allocator = allocator,
         };
         return self;
     }
 
     /// Frees all associated memory.
-    pub fn deinit(self: *Generation) void {
-        self.allocator.free(self.fitness);
-        self.allocator.free(self.age);
-        self.allocator.free(self.complexity);
-        self.allocator.destroy(self);
+    pub fn deinit(self: *Generation, allocator: std.mem.Allocator) void {
+        allocator.free(self.fitness);
+        allocator.free(self.age);
+        allocator.free(self.complexity);
+        allocator.destroy(self);
     }
 
     /// Frees all associated memory if experiment fails with error.
-    pub fn deinitEarly(self: *Generation) void {
-        self.allocator.destroy(self);
+    pub fn deinitEarly(self: *Generation, allocator: std.mem.Allocator) void {
+        allocator.destroy(self);
     }
 
     /// Collects statistics about given population.
-    pub fn fillPopulationStatistics(self: *Generation, pop: *Population) !void {
+    pub fn fillPopulationStatistics(self: *Generation, allocator: std.mem.Allocator, pop: *Population) !void {
         var max_fitness: f64 = @as(f64, @floatFromInt(std.math.minInt(i64)));
         self.diversity = pop.species.items.len;
         // since these set Generation struct fields, alloc using Generation allocator
-        self.age = try self.allocator.alloc(f64, self.diversity);
-        self.complexity = try self.allocator.alloc(f64, self.diversity);
-        self.fitness = try self.allocator.alloc(f64, self.diversity);
+        self.age = try allocator.alloc(f64, self.diversity);
+        self.complexity = try allocator.alloc(f64, self.diversity);
+        self.fitness = try allocator.alloc(f64, self.diversity);
         for (pop.species.items, 0..) |curr_species, i| {
             self.age[i] = @as(f64, @floatFromInt(curr_species.age));
             // sort organisms from current species by fitness to have most fit first

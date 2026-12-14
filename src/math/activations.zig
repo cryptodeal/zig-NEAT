@@ -1,116 +1,111 @@
 const std = @import("std");
 
-const ActivationFn = fn (f64, []f64) f64;
-const ModuleActivationFn = fn ([]f64, []f64) []f64;
-
 /// NodeActivationType defines the type of activation function to use for the neuron node.
 pub const NodeActivationType = enum(usize) {
-    // sigmoid activation functions
-
     /// The plain sigmoid activation function.
-    SigmoidPlainActivation,
+    sigmoid_plain,
     /// The plain reduced sigmoid activation function.
-    SigmoidReducedActivation,
+    sigmoid_reduced,
     /// The bipolar sigmoid activation function.
-    SigmoidBipolarActivation,
+    sigmoid_bipolar,
     /// The steepened sigmoid activation function.
-    SigmoidSteepenedActivation,
+    sigmoid_steepened,
     /// The approximation sigmoid activation function; squashing range [-4.0; 4.0].
-    SigmoidApproximationActivation,
+    sigmoid_approximation,
     /// The steepened approximation sigmoid activation function; squashing range [-1.0; 1.0].
-    SigmoidSteepenedApproximationActivation,
+    sigmoid_steepened_approximation,
     /// The inverse absolute sigmoid activation function.
-    SigmoidInverseAbsoluteActivation,
+    sigmoid_inverse_absolute,
     /// The left shifted sigmoid activation function.
-    SigmoidLeftShiftedActivation,
+    sigmoid_left_shifted,
     /// The left shifted steepened sigmoid activation function.
-    SigmoidLeftShiftedSteepenedActivation,
+    sigmoid_left_shifted_steepened,
     /// The right shifted steepened sigmoid activation function.
-    SigmoidRightShiftedSteepenedActivation,
+    sigmoid_right_shifted_steepened,
 
     // other activation functions
 
     /// The hyperbolic tangent activation function.
-    TanhActivation,
+    tanh,
     /// The bipolar Gaussian activator function; xrange->[-1,1] yrange->[-1,1].
-    GaussianBipolarActivation,
+    gaussian_bipolar,
     /// The linear activation function.
-    LinearActivation,
+    linear,
     /// The absolute linear activation function.
-    LinearAbsActivation,
+    linear_abs,
     /// The linear activation function with clipping; by 'clipping' we mean the output value is linear between
     /// x = -1 and x = 1. Below -1 and above +1 the output is clipped at -1 and +1 respectively.
-    LinearClippedActivation,
+    linear_clipped,
     /// The null activation function.
-    NullActivation,
+    null,
     /// The sign activation function.
-    SignActivation,
+    sign,
     /// The sine periodic activation function with doubled period.
-    SineActivation,
+    sine,
     /// The step activation function; x < 0 ? 0.0 : 1.0.
-    StepActivation,
+    step,
 
     // modular activation functions
 
     /// The multiply module activation function; multiplies input values and returns multiplication result.
-    MultiplyModuleActivation,
+    multiply_module,
     /// The maximal module activation function; finds maximal value among inputs and return it.
-    MaxModuleActivation,
+    max_module,
     /// The minimal module activation function; finds minimal value among inputs and return it.
-    MinModuleActivation,
+    min_module,
 
-    pub const ActivationNameTable = [@typeInfo(NodeActivationType).Enum.fields.len][]const u8{
-        // sigmoid activation functions
-        "SigmoidPlainActivation",
-        "SigmoidReducedActivation",
-        "SigmoidBipolarActivation",
-        "SigmoidSteepenedActivation",
-        "SigmoidApproximationActivation",
-        "SigmoidSteepenedApproximationActivation",
-        "SigmoidInverseAbsoluteActivation",
-        "SigmoidLeftShiftedActivation",
-        "SigmoidLeftShiftedSteepenedActivation",
-        "SigmoidRightShiftedSteepenedActivation",
-        // other activation functions
-        "TanhActivation",
-        "GaussianBipolarActivation",
-        "LinearActivation",
-        "LinearAbsActivation",
-        "LinearClippedActivation",
-        "NullActivation",
-        "SignActivation",
-        "SineActivation",
-        "StepActivation",
-        // modular activation functions
-        "MultiplyModuleActivation",
-        "MaxModuleActivation",
-        "MinModuleActivation",
-    };
+    //  pub const ActivationNameTable = [@typeInfo(NodeActivationType).Enum.fields.len][]const u8{
+    //     // sigmoid activation functions
+    //     "SigmoidPlainActivation",
+    //     "SigmoidReducedActivation",
+    //     "SigmoidBipolarActivation",
+    //     "SigmoidSteepenedActivation",
+    //     "SigmoidApproximationActivation",
+    //     "SigmoidSteepenedApproximationActivation",
+    //     "SigmoidInverseAbsoluteActivation",
+    //     "SigmoidLeftShiftedActivation",
+    //     "SigmoidLeftShiftedSteepenedActivation",
+    //     "SigmoidRightShiftedSteepenedActivation",
+    //     // other activation functions
+    //     "TanhActivation",
+    //     "GaussianBipolarActivation",
+    //     "LinearActivation",
+    //     "LinearAbsActivation",
+    //     "LinearClippedActivation",
+    //     "NullActivation",
+    //     "SignActivation",
+    //     "SineActivation",
+    //     "StepActivation",
+    //     // modular activation functions
+    //     "MultiplyModuleActivation",
+    //     "MaxModuleActivation",
+    //     "MinModuleActivation",
+    // };
 
     /// Used to calculate activation value for give input and auxiliary parameters using
     /// the activation function with specified type. Will return error if an unsupported
     /// activation type is requested.
     pub fn activateByType(input: f64, aux_params: ?[]f64, activation_type: NodeActivationType) !f64 {
         return switch (activation_type) {
-            NodeActivationType.SigmoidPlainActivation => plainSigmoid(input, aux_params),
-            NodeActivationType.SigmoidReducedActivation => reducedSigmoid(input, aux_params),
-            NodeActivationType.SigmoidBipolarActivation => bipolarSigmoid(input, aux_params),
-            NodeActivationType.SigmoidSteepenedActivation => steepenedSigmoid(input, aux_params),
-            NodeActivationType.SigmoidApproximationActivation => approximationSigmoid(input, aux_params),
-            NodeActivationType.SigmoidSteepenedApproximationActivation => approximationSteepenedSigmoid(input, aux_params),
-            NodeActivationType.SigmoidInverseAbsoluteActivation => inverseAbsoluteSigmoid(input, aux_params),
-            NodeActivationType.SigmoidLeftShiftedActivation => leftShiftedSigmoid(input, aux_params),
-            NodeActivationType.SigmoidLeftShiftedSteepenedActivation => leftShiftedSteepenedSigmoid(input, aux_params),
-            NodeActivationType.SigmoidRightShiftedSteepenedActivation => rightShiftedSteepenedSigmoid(input, aux_params),
-            NodeActivationType.TanhActivation => hyperbolicTangent(input, aux_params),
-            NodeActivationType.GaussianBipolarActivation => bipolarGaussian(input, aux_params),
-            NodeActivationType.LinearActivation => linear(input, aux_params),
-            NodeActivationType.LinearAbsActivation => absoluteLinear(input, aux_params),
-            NodeActivationType.LinearClippedActivation => clippedLinear(input, aux_params),
-            NodeActivationType.NullActivation => nullFunctor(input, aux_params),
-            NodeActivationType.SignActivation => signFunction(input, aux_params),
-            NodeActivationType.SineActivation => sineFunction(input, aux_params),
-            NodeActivationType.StepActivation => stepFunction(input, aux_params),
+            .sigmoid_plain => plainSigmoid(input, aux_params),
+            .sigmoid_reduced => reducedSigmoid(input, aux_params),
+            .sigmoid_bipolar => bipolarSigmoid(input, aux_params),
+            .sigmoid_steepened => steepenedSigmoid(input, aux_params),
+            .sigmoid_approximation => approximationSigmoid(input, aux_params),
+            .sigmoid_steepened_approximation => approximationSteepenedSigmoid(input, aux_params),
+            .sigmoid_inverse_absolute => inverseAbsoluteSigmoid(input, aux_params),
+            .sigmoid_left_shifted => leftShiftedSigmoid(input, aux_params),
+            .sigmoid_left_shifted_steepened => leftShiftedSteepenedSigmoid(input, aux_params),
+            .sigmoid_right_shifted_steepened => rightShiftedSteepenedSigmoid(input, aux_params),
+            .tanh => hyperbolicTangent(input, aux_params),
+            .gaussian_bipolar => bipolarGaussian(input, aux_params),
+            .linear => linear(input, aux_params),
+            .linear_abs => absoluteLinear(input, aux_params),
+            .linear_clipped => clippedLinear(input, aux_params),
+            .null => nullFunctor(input, aux_params),
+            .sign => signFunction(input, aux_params),
+            .sine => sineFunction(input, aux_params),
+            .step => stepFunction(input, aux_params),
             else => error.UnknownNodeActivationType,
         };
     }
@@ -119,9 +114,9 @@ pub const NodeActivationType = enum(usize) {
     /// output values. Will return error if an unsupported activation function is requested
     pub fn activateModuleByType(inputs: []f64, aux_params: ?[]f64, activation_type: NodeActivationType) ![1]f64 {
         return switch (activation_type) {
-            NodeActivationType.MultiplyModuleActivation => multiplyModule(inputs, aux_params),
-            NodeActivationType.MaxModuleActivation => maxModule(inputs, aux_params),
-            NodeActivationType.MinModuleActivation => minModule(inputs, aux_params),
+            .multiply_module => multiplyModule(inputs, aux_params),
+            .max_module => maxModule(inputs, aux_params),
+            .min_module => minModule(inputs, aux_params),
             else => error.UnknownModuleActivationType,
         };
     }
@@ -133,12 +128,7 @@ pub const NodeActivationType = enum(usize) {
 
     /// Parse node activation type name and returns the corresponding activation type.
     pub fn activationTypeByName(name: []const u8) NodeActivationType {
-        inline for (ActivationNameTable, 0..) |enum_name, idx| {
-            if (std.mem.eql(u8, name, enum_name)) {
-                return @as(NodeActivationType, @enumFromInt(idx));
-            }
-        }
-        unreachable;
+        return std.meta.stringToEnum(NodeActivationType, name).?;
     }
 };
 
@@ -197,7 +187,7 @@ fn approximationSteepenedSigmoid(input: f64, aux_params: ?[]f64) f64 {
 /// inverse absolute sigmoid
 fn inverseAbsoluteSigmoid(input: f64, aux_params: ?[]f64) f64 {
     _ = aux_params;
-    return 0.5 + (input / (1.0 + @fabs(input))) * 0.5;
+    return 0.5 + (input / (1.0 + @abs(input))) * 0.5;
 }
 
 /// left/right shifted sigmoid
@@ -237,7 +227,7 @@ fn linear(input: f64, aux_params: ?[]f64) f64 {
 /// absolute linear activation
 fn absoluteLinear(input: f64, aux_params: ?[]f64) f64 {
     _ = aux_params;
-    return @fabs(input);
+    return @abs(input);
 }
 
 /// linear activation w clipping; output is linear between [-1; 1] or clipped at -1/1 if outside range
@@ -294,8 +284,7 @@ fn multiplyModule(inputs: []f64, aux_params: ?[]f64) [1]f64 {
     for (inputs) |v| {
         res *= v;
     }
-    var out = [1]f64{res};
-    return out;
+    return .{res};
 }
 
 /// finds maximal value among inputs and return it
@@ -305,8 +294,7 @@ fn maxModule(inputs: []f64, aux_params: ?[]f64) [1]f64 {
     for (inputs) |v| {
         max = @max(max, v);
     }
-    var out = [1]f64{max};
-    return out;
+    return .{max};
 }
 
 /// finds minimal value among inputs and returns it
@@ -316,6 +304,5 @@ fn minModule(inputs: []f64, aux_params: ?[]f64) [1]f64 {
     for (inputs) |v| {
         min = @min(min, v);
     }
-    var out = [1]f64{min};
-    return out;
+    return .{min};
 }

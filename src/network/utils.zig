@@ -1,8 +1,7 @@
 const std = @import("std");
-const graph = @import("../graph/graph.zig");
-const Network = @import("network.zig").Network;
 
-const GraphNode = graph.GraphNode;
+const GraphNode = @import("../graph/root.zig").GraphNode;
+const Network = @import("network.zig").Network;
 
 pub fn printAllActivationDepthPaths(n: *Network, writer: anytype) !void {
     _ = writer;
@@ -11,12 +10,12 @@ pub fn printAllActivationDepthPaths(n: *Network, writer: anytype) !void {
 }
 
 /// prints the given paths into specified writer
-pub fn printPath(writer: anytype, paths: ?std.ArrayList(std.ArrayList(*GraphNode(i64, {})))) !void {
+pub fn printPath(writer: *std.Io.Writer, paths: ?std.ArrayList(std.ArrayList(*GraphNode(i64, {})))) !void {
     if (paths == null) {
         return error.PathsAreEmpty;
     }
     for (paths.items) |p| {
-        var l = p.items.len;
+        const l = p.items.len;
         for (p.items, 0..) |n, i| {
             if (i < l - 1) {
                 try writer.print("{d} -> ", .{n.id});

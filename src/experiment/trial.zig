@@ -1,9 +1,8 @@
 const std = @import("std");
-const Generation = @import("generation.zig").Generation;
-const neat_organism = @import("../genetics/organism.zig");
 
-const Organism = neat_organism.Organism;
-const fitnessComparison = neat_organism.fitnessComparison;
+const fitnessComparison = @import("../genetics/organism.zig").fitnessComparison;
+const Generation = @import("generation.zig").Generation;
+const Organism = @import("../genetics/organism.zig").Organism;
 
 // Trial holds statistics about one experiment run.
 pub const Trial = struct {
@@ -16,54 +15,44 @@ pub const Trial = struct {
 
     /// The elapsed time between trial start and finish.
     duration: u64 = undefined,
-    /// Holds reference to underlying allocator, which is used to
-    /// free memory when `deinit` is called.
-    allocator: std.mem.Allocator,
 
     /// Initializes a new Trial.
     pub fn init(allocator: std.mem.Allocator, id: u64) !*Trial {
-        var self = try allocator.create(Trial);
+        const self = try allocator.create(Trial);
         self.* = .{
             .id = id,
-            .allocator = allocator,
-            .generations = std.ArrayList(*Generation).init(allocator),
+            .generations = .empty,
         };
         return self;
     }
 
     /// Frees all associated memory.
-    pub fn deinit(self: *Trial) void {
-        for (self.generations.items) |gen| {
-            gen.deinit();
-        }
-        self.generations.deinit();
-        self.allocator.destroy(self);
+    pub fn deinit(self: *Trial, allocator: std.mem.Allocator) void {
+        for (self.generations.items) |gen| gen.deinit(allocator);
+        self.generations.deinit(allocator);
+        allocator.destroy(self);
     }
 
     /// Calculates average duration of evaluations among all
     /// generations of organism populations in this trial.
     pub fn avgEpochDuration(self: *Trial) i64 {
         var total: u64 = 0;
-        for (self.generations.items) |generation| {
-            total += generation.duration;
-        }
+        for (self.generations.items) |generation| total += generation.duration;
         if (self.generations.items.len > 0) {
             return @as(i64, @intCast(total / @as(u64, @intCast(self.generations.items.len))));
-        } else {
-            return -1;
-        }
+        } else return -1;
     }
 
     /// Used to get time of the epoch executed most recently within this trial.
-    pub fn recentEpochEvalTime(self: *Trial) std.time.Instant {
-        var u: std.time.Instant = undefined;
-        for (self.generations.items, 0..) |i, idx| {
-            if (idx == 0) {
-                u = i.executed;
+    pub fn recentEpochEvalTime(self: *Trial) std.Io.Timestamp {
+        var u: std.Io.Timestamp = undefined;
+        for (self.generations.items, 0..) |gen, i| {
+            if (i == 0) {
+                u = gen.executed;
                 continue;
             }
-            if (u.order(i.executed) == .lt) {
-                u = i.executed;
+            if (std.math.order(u.toNanoseconds(), gen.executed.toNanoseconds()) == .lt) {
+                u = gen.executed;
             }
         }
         return u;
@@ -72,8 +61,8 @@ pub const Trial = struct {
     /// Finds the most fit organism among all epochs in this trial. It's also possible to
     /// get the best organism only among successful solvers of the experiment's problem.
     pub fn bestOrganism(self: *Trial, allocator: std.mem.Allocator, only_solvers: bool) !?*Organism {
-        var orgs = std.ArrayList(*Organism).init(allocator);
-        defer orgs.deinit();
+        var orgs: std.ArrayList(*Organism) = .empty;
+        defer orgs.deinit(allocator);
         for (self.generations.items) |e| {
             if (!only_solvers) {
                 try orgs.append(e.champion.?);
@@ -85,24 +74,20 @@ pub const Trial = struct {
             std.mem.sort(*Organism, orgs.items, {}, fitnessComparison);
             std.mem.reverse(*Organism, orgs.items);
             return orgs.items[0];
-        } else {
-            return null;
-        }
+        } else return null;
     }
 
     /// Check whether any of the generations in this trial has solved the problem.
     pub fn solved(self: *Trial) bool {
         for (self.generations.items) |e| {
-            if (e.solved) {
-                return true;
-            }
+            if (e.solved) return true;
         }
         return false;
     }
 
     /// Returns the fitness values of the champion organisms per generation in this trial.
     pub fn championsFitness(self: *Trial, allocator: std.mem.Allocator) ![]f64 {
-        var x = try allocator.alloc(f64, self.generations.items.len);
+        const x = try allocator.alloc(f64, self.generations.items.len);
         for (self.generations.items, 0..) |e, i| {
             x[i] = e.champion.?.fitness;
         }
@@ -111,7 +96,7 @@ pub const Trial = struct {
 
     /// Returns the age of the species of the champion per generation in this trial.
     pub fn championSpeciesAges(self: *Trial, allocator: std.mem.Allocator) ![]f64 {
-        var x = try allocator.alloc(f64, self.generations.items.len);
+        const x = try allocator.alloc(f64, self.generations.items.len);
         for (self.generations.items, 0..) |e, i| {
             x[i] = @as(f64, @floatFromInt(e.champion.?.species.age));
         }
@@ -120,7 +105,7 @@ pub const Trial = struct {
 
     /// Returns the complexities of the champion organisms per generation in this trial.
     pub fn championsComplexities(self: *Trial, allocator: std.mem.Allocator) ![]f64 {
-        var x = try allocator.alloc(f64, self.generations.items.len);
+        const x = try allocator.alloc(f64, self.generations.items.len);
         for (self.generations.items, 0..) |e, i| {
             x[i] = @as(f64, @floatFromInt(e.champion.?.phenotype.?.complexity()));
         }
@@ -129,7 +114,7 @@ pub const Trial = struct {
 
     /// Returns number of species for each epoch.
     pub fn diversity(self: *Trial, allocator: std.mem.Allocator) ![]f64 {
-        var x = try allocator.alloc(f64, self.generations.items.len);
+        const x = try allocator.alloc(f64, self.generations.items.len);
         for (self.generations.items, 0..) |e, i| {
             x[i] = @as(f64, @floatFromInt(e.diversity));
         }
@@ -137,10 +122,10 @@ pub const Trial = struct {
     }
 
     /// Average the average fitness, age, and complexity of the best organisms per species for each epoch in this trial.
-    pub fn average(self: *Trial, allocator: std.mem.Allocator) *TrialAvg {
+    pub fn average(self: *Trial, allocator: std.mem.Allocator) !*TrialAvg {
         var self_avg = try TrialAvg.init(allocator, self.generations.items.len);
         for (self.generations.items, 0..) |e, i| {
-            var gen_avg = e.average();
+            const gen_avg = e.average();
             self_avg.fitness[i] = gen_avg.fitness;
             self_avg.age[i] = gen_avg.age;
             self_avg.complexity[i] = gen_avg.complexity;
@@ -151,12 +136,12 @@ pub const Trial = struct {
     /// Finds the number of nodes, genes of the winner genome as well as number of winner
     /// organism evaluations and species diversity in the population with successful solver.
     pub fn winnerStats(self: *Trial) WinnerStats {
-        var stats = WinnerStats{};
-        if (self.winner_generation != null) {
-            stats.nodes = @as(i64, @intCast(self.winner_generation.?.winner_nodes));
-            stats.genes = @as(i64, @intCast(self.winner_generation.?.winner_genes));
-            stats.evals = @as(i64, @intCast(self.winner_generation.?.winner_evals));
-            stats.diversity = @as(i64, @intCast(self.winner_generation.?.diversity));
+        var stats: WinnerStats = .{};
+        if (self.winner_generation) |wg| {
+            stats.nodes = @as(i64, @intCast(wg.winner_nodes));
+            stats.genes = @as(i64, @intCast(wg.winner_genes));
+            stats.evals = @as(i64, @intCast(wg.winner_evals));
+            stats.diversity = @as(i64, @intCast(wg.diversity));
         } else if (self.generations.items.len > 0) {
             for (self.generations.items) |e| {
                 if (e.solved) {
@@ -170,7 +155,7 @@ pub const Trial = struct {
                 }
             }
         }
-        return &stats;
+        return stats;
     }
 };
 
@@ -187,12 +172,10 @@ pub const TrialAvg = struct {
     fitness: []f64,
     complexity: []f64,
     age: []f64,
-    allocator: std.mem.Allocator,
 
     pub fn init(allocator: std.mem.Allocator, count: usize) !*TrialAvg {
-        var self = try allocator.create(TrialAvg);
+        const self = try allocator.create(TrialAvg);
         self.* = .{
-            .allocator = allocator,
             .fitness = try allocator.alloc(f64, count),
             .complexity = try allocator.alloc(f64, count),
             .age = try allocator.alloc(f64, count),
@@ -200,10 +183,10 @@ pub const TrialAvg = struct {
         return self;
     }
 
-    pub fn deinit(self: *TrialAvg) void {
-        self.allocator.free(self.fitness);
-        self.allocator.free(self.complexity);
-        self.allocator.free(self.age);
-        self.allocator.destroy(self);
+    pub fn deinit(self: *TrialAvg, allocator: std.mem.Allocator) void {
+        allocator.free(self.fitness);
+        allocator.free(self.complexity);
+        allocator.free(self.age);
+        allocator.destroy(self);
     }
 };

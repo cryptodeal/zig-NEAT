@@ -1,7 +1,6 @@
 const std = @import("std");
 const Trait = @import("../trait.zig").Trait;
 const NNode = @import("../network/nnode.zig").NNode;
-const common = @import("common.zig");
 const genome = @import("genome.zig");
 const pop_epoch = @import("population_epoch.zig");
 const species = @import("species.zig");
@@ -38,14 +37,14 @@ pub const Species = species.Species;
 
 /// The innovation method type to be applied.
 pub const InnovationType = enum(u8) {
-    NewNodeInnType,
-    NewLinkInnType,
+    new_node,
+    new_link,
 };
 
 /// The mutator type specifying a type of mutation of connection weights between `NNode`s.
 pub const MutatorType = enum(u8) {
-    GaussianMutator,
-    GoldGaussianMutator,
+    gaussian,
+    gold_gaussian,
 };
 
 /// Utility to select Trait with given Id from provided slice of Traits.
@@ -73,5 +72,10 @@ pub fn nodeWithId(node_id: i64, nodes: ?[]*NNode) ?*NNode {
 }
 
 test {
-    std.testing.refAllDecls(@This());
+    _ = @import("gene.zig");
+    _ = @import("genome.zig");
+    _ = @import("organism.zig");
+    _ = @import("population_epoch.zig");
+    _ = @import("population.zig");
+    _ = @import("species.zig");
 }

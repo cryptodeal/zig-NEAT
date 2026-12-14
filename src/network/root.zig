@@ -1,7 +1,6 @@
 const std = @import("std");
-const neat_math = @import("../math/activations.zig");
-const fast_net = @import("fast_network.zig");
 
+const NodeActivationType = @import("../math/activations.zig").NodeActivationType;
 // exports
 
 /// The Artificial Neural Network implementation (ANN).
@@ -11,68 +10,68 @@ pub const Link = @import("link.zig").Link;
 /// A Node in the Artificial Neural Network (ANN).
 pub const NNode = @import("nnode.zig").NNode;
 /// The standard Solver interface.
-pub const Solver = @import("solver.zig").Solver;
+pub const Solver = @import("solver.zig");
 /// `Solver` implementation optimized for larger Artificial Neural Networks.
-pub const FastModularNetworkSolver = fast_net.FastModularNetworkSolver;
+pub const FastModularNetworkSolver = @import("fast_network.zig").FastModularNetworkSolver;
 /// A link in the `FastModularNetworkSolver` implementation.
-pub const FastNetworkLink = fast_net.FastNetworkLink;
+pub const FastNetworkLink = @import("fast_network.zig").FastNetworkLink;
 /// A Control Node in the `FastModularNetworkSolver` implementation.
-pub const FastControlNode = fast_net.FastControlNode;
+pub const FastControlNode = @import("fast_network.zig").FastControlNode;
 
 /// NodeType defines the type of NNode to create.
 pub const NodeType = enum(u8) {
     /// Neuron type.
-    NeuronNode,
+    neuron,
     /// Sensor type.
-    SensorNode,
+    sensor,
 };
 
 /// Returns human-readable NNode type name for given constant value.
 pub fn nodeTypeName(node_type: NodeType) []const u8 {
     return switch (node_type) {
-        NodeType.NeuronNode => "NEURON",
-        NodeType.SensorNode => "SENSOR",
+        .neuron => "NEURON",
+        .sensor => "SENSOR",
     };
 }
 
 /// NodeNeuronType defines the type of neuron to create.
 pub const NodeNeuronType = enum(u8) {
-    /// HiddenNeuron - the node is in hidden layer.
-    HiddenNeuron,
-    /// InputNeuron - the node is in input layer.
-    InputNeuron,
-    /// OutputNeuron - the node is in output layer.
-    OutputNeuron,
-    /// BiasNeuron - the node is bias
-    BiasNeuron,
+    /// The node is in hidden layer.
+    hidden,
+    /// The node is in input layer.
+    input,
+    /// The node is in output layer.
+    output,
+    /// The node is bias
+    bias,
 };
 
 /// Returns human-readable neuron type name for given constant.
 pub fn neuronTypeName(neuron_type: NodeNeuronType) []const u8 {
     return switch (neuron_type) {
-        NodeNeuronType.HiddenNeuron => "HIDN",
-        NodeNeuronType.InputNeuron => "INPT",
-        NodeNeuronType.OutputNeuron => "OUTP",
-        NodeNeuronType.BiasNeuron => "BIAS",
+        .hidden => "HIDN",
+        .input => "INPT",
+        .output => "OUTP",
+        .bias => "BIAS",
     };
 }
 
 /// Returns neuron node type from its name.
 pub fn neuronTypeByName(name: []const u8) NodeNeuronType {
     if (std.mem.eql(u8, name, "HIDN")) {
-        return NodeNeuronType.HiddenNeuron;
+        return .hidden;
     }
 
     if (std.mem.eql(u8, name, "INPT")) {
-        return NodeNeuronType.InputNeuron;
+        return .input;
     }
 
     if (std.mem.eql(u8, name, "OUTP")) {
-        return NodeNeuronType.OutputNeuron;
+        return .output;
     }
 
     if (std.mem.eql(u8, name, "BIAS")) {
-        return NodeNeuronType.BiasNeuron;
+        return .bias;
     }
     unreachable;
 }
@@ -80,7 +79,7 @@ pub fn neuronTypeByName(name: []const u8) NodeNeuronType {
 /// Used to calculate activation for specified neuron node based on it's activation_type
 /// field value. Will return error if unsupported activation type requested.
 pub fn activateNode(node: *NNode) !void {
-    var res = try neat_math.NodeActivationType.activateByType(node.activation_sum, if (node.has_params) node.params else null, node.activation_type);
+    const res = try NodeActivationType.activateByType(node.activation_sum, if (node.has_params) node.params else null, node.activation_type);
     node.setActivation(res);
 }
 
@@ -88,17 +87,17 @@ pub fn activateNode(node: *NNode) !void {
 /// execution the activation values of all input nodes will be processed by
 /// corresponding activation function and corresponding activation values of output
 /// nodes will be set. Will panic if unsupported activation type requested.
-pub fn activateModule(module: *NNode) !void {
-    var inputs = try module.allocator.alloc(f64, module.incoming.items.len);
-    defer module.allocator.free(inputs);
+pub fn activateModule(allocator: std.mem.Allocator, module: *NNode) !void {
+    var inputs = try allocator.alloc(f64, module.incoming.items.len);
+    defer allocator.free(inputs);
 
     for (module.incoming.items, 0..) |v, i| {
         inputs[i] = v.in_node.?.getActiveOut();
     }
 
-    var outputs = try neat_math.NodeActivationType.activateModuleByType(inputs, if (module.has_params) module.params else null, module.activation_type);
+    const outputs = try NodeActivationType.activateModuleByType(inputs, if (module.has_params) module.params else null, module.activation_type);
     if (outputs.len != module.outgoing.items.len) {
-        std.debug.print("number of output parameters {d} returned by module activator doesn't match the number of output neurons of the module {d}", .{ outputs.len, module.outgoing.items.len });
+        std.log.debug("number of output parameters {d} returned by module activator doesn't match the number of output neurons of the module {d}", .{ outputs.len, module.outgoing.items.len });
         return error.ModuleOutputLenMismatch;
     }
 
@@ -110,5 +109,8 @@ pub fn activateModule(module: *NNode) !void {
 }
 
 test {
-    std.testing.refAllDecls(@This());
+    _ = @import("fast_network.zig");
+    _ = @import("link.zig");
+    _ = @import("network.zig");
+    _ = @import("nnode.zig");
 }

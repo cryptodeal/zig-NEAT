@@ -1,7 +1,7 @@
-zig-cache/
+.zig-cache/
 zig-out/
+zig-pkg/
 out/
-docs/
 examples/maze/out/
 examples/retina/out/
 .DS_Store

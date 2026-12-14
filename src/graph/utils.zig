@@ -1,7 +1,9 @@
 const std = @import("std");
 
+const LinearFifo = @import("linear_fifo.zig").LinearFifo;
+
 pub fn IdxMapType(comptime IdType: type) type {
-    return if (IdType == []const u8) std.StringHashMap(usize) else std.AutoHashMap(IdType, usize);
+    return if (IdType == []const u8) std.StringHashMapUnmanaged(usize) else std.AutoHashMapUnmanaged(IdType, usize);
 }
 
 pub inline fn getInfValue(comptime WeightType: type) WeightType {
@@ -29,28 +31,26 @@ test getInfValue {
 }
 
 pub fn FifoQueue(comptime IdType: type, comptime Node: type) type {
-    const ContainsMap = if (IdType == []const u8) std.StringHashMap(bool) else std.AutoHashMap(IdType, bool);
+    const ContainsMap = if (IdType == []const u8) std.StringHashMapUnmanaged(bool) else std.AutoHashMapUnmanaged(IdType, bool);
 
     return struct {
-        queue: std.fifo.LinearFifo(*Node, .Dynamic),
+        queue: LinearFifo(*Node),
         map: ContainsMap,
-        allocator: std.mem.Allocator,
 
         const Self = @This();
         pub fn init(allocator: std.mem.Allocator) !*Self {
-            var self = try allocator.create(Self);
+            const self = try allocator.create(Self);
             self.* = .{
-                .allocator = allocator,
-                .queue = std.fifo.LinearFifo(*Node, .Dynamic).init(allocator),
-                .map = if (IdType == []const u8) std.StringHashMap(bool).init(allocator) else std.AutoHashMap(IdType, bool).init(allocator),
+                .queue = .empty,
+                .map = .empty,
             };
             return self;
         }
 
-        pub fn deinit(self: *Self) void {
-            self.map.deinit();
-            self.queue.deinit();
-            self.allocator.destroy(self);
+        pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
+            self.map.deinit(allocator);
+            self.queue.deinit(allocator);
+            allocator.destroy(self);
         }
 
         pub fn count(self: *Self) usize {
@@ -61,12 +61,12 @@ pub fn FifoQueue(comptime IdType: type, comptime Node: type) type {
             return self.map.contains(node.id);
         }
 
-        pub fn push(self: *Self, node: *Node) !void {
+        pub fn push(self: *Self, allocator: std.mem.Allocator, node: *Node) !void {
             if (self.map.contains(node.id)) {
                 return;
             }
-            try self.queue.writeItem(node);
-            _ = try self.map.put(node.id, true);
+            try self.queue.writeItem(allocator, node);
+            try self.map.put(allocator, node.id, true);
         }
 
         pub fn is_empty(self: *Self) bool {
@@ -74,8 +74,8 @@ pub fn FifoQueue(comptime IdType: type, comptime Node: type) type {
         }
 
         pub fn pop(self: *Self) ?*Node {
-            var node: *Node = self.queue.readItem().?;
-            _ = self.map.remove(node.id);
+            const node = self.queue.readItem();
+            if (node) |n| _ = self.map.remove(n.id);
             return node;
         }
     };

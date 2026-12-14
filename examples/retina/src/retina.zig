@@ -4,7 +4,7 @@ const retina_env = @import("environment.zig");
 const createRetinaDataset = @import("dataset.zig").createRetinaDataset;
 
 const Solver = zig_neat.network.Solver;
-const NeatLogger = zig_neat.NeatLogger;
+// const NeatLogger = zig_neat.NeatLogger;
 const Environment = retina_env.Environment;
 const VisualObject = retina_env.VisualObject;
 const MappedEvolvableSubstrateLayout = zig_neat.cppn.MappedEvolvableSubstrateLayout;
@@ -15,7 +15,7 @@ const Population = zig_neat.genetics.Population;
 const Organism = zig_neat.genetics.Organism;
 const Generation = zig_neat.experiment.Generation;
 
-var logger = NeatLogger{ .log_level = std.log.Level.info };
+// var logger = NeatLogger{ .log_level = std.log.Level.info };
 
 /// Used as max value which we add error too to get an organism's fitness
 pub const max_fitness: f64 = 1000;
@@ -38,11 +38,9 @@ pub const RetinaGenerationEvaluator = struct {
 
     best_fitness: f64 = 0,
 
-    allocator: std.mem.Allocator,
-
     /// evaluates a population of organisms and prints their performance on the retina experiment
-    pub fn generationEvaluate(self: *RetinaGenerationEvaluator, opts: *Options, pop: *Population, epoch: *Generation) !void {
-        std.debug.print("best fitness: {d}\n", .{self.best_fitness});
+    pub fn generationEvaluate(self: *RetinaGenerationEvaluator, allocator: std.mem.Allocator, io: std.Io, _: std.Random, opts: *Options, pop: *Population, epoch: *Generation) !void {
+        std.log.debug("best fitness: {d}\n", .{self.best_fitness});
 
         // Evaluate each organism on a test
         var max_population_fitness: f64 = 0.0;
@@ -51,40 +49,40 @@ pub const RetinaGenerationEvaluator = struct {
         var best_substrate_solver: ?Solver = null;
         defer {
             if (best_substrate_solver != null) {
-                best_substrate_solver.?.deinit();
+                best_substrate_solver.?.deinit(allocator);
             }
         }
 
         for (pop.organisms.items) |org| {
-            var res = self.orgEval(self.allocator, opts, org) catch |err| {
-                std.debug.print("failed to evaluate organism: {any}\n", .{err});
+            const res = self.orgEval(allocator, opts, org) catch |err| {
+                std.log.debug("failed to evaluate organism: {any}\n", .{err});
                 org.fitness = -1;
                 continue;
             };
-            var is_winner = res.is_winner;
+            const is_winner = res.is_winner;
             var solver = res.solver;
 
             if (org.fitness > max_population_fitness) {
                 max_population_fitness = org.fitness;
                 best_link_count = @intCast(org.phenotype.?.linkCount());
                 best_node_count = @intCast(org.phenotype.?.nodeCount());
-                if (best_substrate_solver != null) {
-                    best_substrate_solver.?.deinit();
+                if (best_substrate_solver) |bss| {
+                    bss.deinit(allocator);
                 }
                 if (org.fitness > self.best_fitness) {
                     self.best_fitness = org.fitness;
-                    std.debug.print("New best fitness: {d}\n", .{org.fitness});
-                    var file_name = std.ArrayList(u8).init(self.allocator);
-                    try file_name.writer().print("out/best_genome_fitness_{d:.5}.json", .{org.fitness});
-                    var path: []const u8 = try file_name.toOwnedSlice();
-                    defer self.allocator.free(path);
-                    try org.genotype.writeToJSON(self.allocator, path);
-                    std.debug.print("Saved best genome to {s}\n", .{path});
+                    std.log.debug("New best fitness: {d}\n", .{org.fitness});
+                    var file_name: std.ArrayList(u8) = .empty;
+                    try file_name.print(allocator, "out/best_genome_fitness_{d:.5}.json", .{org.fitness});
+                    const path: []const u8 = try file_name.toOwnedSlice(allocator);
+                    defer allocator.free(path);
+                    try org.genotype.toJson(io, path);
+                    std.log.debug("Saved best genome to {s}\n", .{path});
                 }
                 best_substrate_solver = solver;
             } else {
                 // free solver
-                solver.deinit();
+                solver.deinit(allocator);
             }
 
             if (is_winner and (epoch.champion == null or org.fitness > epoch.champion.?.fitness)) {
@@ -100,22 +98,22 @@ pub const RetinaGenerationEvaluator = struct {
         }
 
         // Fill statistics about current epoch
-        try epoch.fillPopulationStatistics(pop);
+        try epoch.fillPopulationStatistics(allocator, pop);
 
         // TODO: Only print to file every print_every generation
 
         if (epoch.solved) {
             // print winner organism
             var org = epoch.champion.?;
-            std.debug.print("Winner organism fitness: {d}\n", .{org.fitness});
+            std.log.debug("Winner organism fitness: {d}\n", .{org.fitness});
 
-            var depth = try org.phenotype.?.maxActivationDepthCapped(0);
-            std.debug.print("Activation depth of the winner: {d}\n", .{depth});
+            const depth = try org.phenotype.?.maxActivationDepthCapped(0);
+            std.log.debug("Activation depth of the winner: {d}\n", .{depth});
         } else if (epoch.id < opts.num_generations - 1) {
-            var species_count = pop.species.items.len;
+            const species_count = pop.species.items.len;
             // adjust species count by keeping it constant
             adjustSpeciesNumber(species_count, epoch.id, self.compat_adjust_freq, self.num_species_target, opts);
-            std.debug.print("{d} species -> {d} organisms [compatibility threshold: {d:.1}, target: {d}]\nbest CPNN organism [fitness: {d:.2}, links: {d}, nodes: {d}], best solver [links: {d}, nodes: {d}]", .{ species_count, pop.organisms.items.len, opts.compat_threshold, self.num_species_target, max_population_fitness, best_link_count, best_node_count, best_substrate_solver.?.linkCount(), best_substrate_solver.?.nodeCount() });
+            std.log.debug("{d} species -> {d} organisms [compatibility threshold: {d:.1}, target: {d}]\nbest CPNN organism [fitness: {d:.2}, links: {d}, nodes: {d}], best solver [links: {d}, nodes: {d}]", .{ species_count, pop.organisms.items.len, opts.compat_threshold, self.num_species_target, max_population_fitness, best_link_count, best_node_count, best_substrate_solver.?.linkCount(), best_substrate_solver.?.nodeCount() });
         }
     }
 
@@ -129,13 +127,13 @@ pub const RetinaGenerationEvaluator = struct {
 
         // create substrate layout
         const input_count = self.env.input_size * 2; // left + right pixels of visual object
-        var layout = EvolvableSubstrateLayout.init(try MappedEvolvableSubstrateLayout.init(allocator, input_count, 2));
+        const layout: EvolvableSubstrateLayout = .init(try MappedEvolvableSubstrateLayout.init(allocator, input_count, 2));
 
         // create ES-HyperNEAT solver
         var substr = try EvolvableSubstrate.initWithBias(allocator, layout, opts.hyperneat_ctx.?.substrate_activator, opts.hyperneat_ctx.?.cppn_bias);
-        defer substr.deinit();
+        defer substr.deinit(allocator);
         var solver = try substr.createNetworkSolver(allocator, cppn_solver, self.use_leo, opts);
-        errdefer solver.deinit();
+        errdefer solver.deinit(allocator);
         // Evaluate the detector ANN against 256 combinations of the left and the right visual objects
         // at correct and incorrect sides of retina
         var error_sum: f64 = 0;
@@ -144,28 +142,28 @@ pub const RetinaGenerationEvaluator = struct {
         for (self.env.visual_objects) |left_object| {
             for (self.env.visual_objects) |right_object| {
                 // Evaluate outputted predictions
-                var loss = try self.evalNetwork(allocator, solver, left_object, right_object);
+                const loss = try self.evalNetwork(allocator, solver, left_object, right_object);
                 error_sum += loss;
                 count += 1;
                 if (loss > 0) {
                     detection_error_count += 1;
                 }
                 // flush solver
-                var flushed = try solver.flush();
+                const flushed = try solver.flush();
                 if (!flushed) {
-                    std.debug.print("failed to flush solver after evaluation\n", .{});
+                    std.log.debug("failed to flush solver after evaluation\n", .{});
                     return error.FailedToFlushSolver;
                 }
             }
         }
 
         // Calculate the fitness score
-        var fitness = max_fitness / (1 + error_sum);
-        var avg_error = error_sum / count;
+        const fitness = max_fitness / (1 + error_sum);
+        const avg_error = error_sum / count;
         var is_winner = false;
         if (fitness >= fitness_threshold) {
             is_winner = true;
-            std.debug.print("Found a winner!\n", .{});
+            std.log.debug("Found a winner!\n", .{});
             // TODO: save solver graph to the winner organism
         }
         // Save properties to organism struct
@@ -173,8 +171,10 @@ pub const RetinaGenerationEvaluator = struct {
         organism.error_value = avg_error;
         organism.fitness = fitness;
         if (debug) {
-            logger.info("Average error: {d}, errors sum: {d}, false detections: {d} from: {d}", .{ avg_error, error_sum, detection_error_count, count }, @src());
-            logger.info("Substrate: #nodes = {d}, #edges = {d} | CPPN phenotype: #nodes = {d}, #edges = {d}", .{ solver.nodeCount(), solver.linkCount(), cppn_solver.nodeCount(), cppn_solver.linkCount() }, @src());
+            std.log.info("Average error: {d}, errors sum: {d}, false detections: {d} from: {d}", .{ avg_error, error_sum, detection_error_count, count });
+            // logger.info("Average error: {d}, errors sum: {d}, false detections: {d} from: {d}", .{ avg_error, error_sum, detection_error_count, count }, @src());
+            std.log.info("Substrate: #nodes = {d}, #edges = {d} | CPPN phenotype: #nodes = {d}, #edges = {d}", .{ solver.nodeCount(), solver.linkCount(), cppn_solver.nodeCount(), cppn_solver.linkCount() });
+            // logger.info("Substrate: #nodes = {d}, #edges = {d} | CPPN phenotype: #nodes = {d}, #edges = {d}", .{ solver.nodeCount(), solver.linkCount(), cppn_solver.nodeCount(), cppn_solver.linkCount() }, @src());
         }
         return .{ .is_winner = is_winner, .solver = solver };
     }
@@ -185,24 +185,24 @@ pub const RetinaGenerationEvaluator = struct {
         _ = solver.flush() catch return -1;
 
         // Create input by joining data from left and right visual objects
-        var inputs = std.ArrayList(f64).init(allocator);
-        defer inputs.deinit();
-        try inputs.appendSlice(left_object.data);
-        try inputs.appendSlice(right_object.data);
+        var inputs: std.ArrayList(f64) = .empty;
+        defer inputs.deinit(allocator);
+        try inputs.appendSlice(allocator, left_object.data);
+        try inputs.appendSlice(allocator, right_object.data);
 
         // run evaluation
         var loss = std.math.floatMax(f64);
         solver.loadSensors(inputs.items) catch return loss;
 
         // Propagate activation
-        var relaxed = solver.recursiveSteps() catch return loss;
+        const relaxed = solver.recursiveSteps(allocator) catch return loss;
         if (!relaxed) {
-            std.debug.print("failed to relax network solver of the ES substrate\n", .{});
+            std.log.debug("failed to relax network solver of the ES substrate\n", .{});
             return loss;
         }
 
         // get outputs and evaluate against ground truth
-        var outs = try solver.readOutputs(allocator);
+        const outs = try solver.readOutputs(allocator);
         defer allocator.free(outs);
         loss = try evalPredictions(allocator, outs, left_object, right_object);
         return loss;
@@ -222,26 +222,23 @@ fn evalPredictions(allocator: std.mem.Allocator, predictions: []f64, left_obj: *
         }
     }
 
-    var targets = [_]f64{0} ** 2;
+    var targets: [2]f64 = @splat(0);
 
     // Set target[0] to 1.0 if LeftObj is suitable for Left side, otherwise set to 0.0
-    if (left_obj.side == .LeftSide or left_obj.side == .BothSides) {
+    if (left_obj.side == .left or left_obj.side == .both) {
         targets[0] = 1;
     }
 
     // Repeat for target[1], the right side truth value
-    if (right_obj.side == .RightSide or right_obj.side == .BothSides) {
+    if (right_obj.side == .right or right_obj.side == .both) {
         targets[1] = 1;
     }
 
     // Find loss as a Euclidean distance between outputs and ground truth
-    var loss = (norm_predictions[0] - targets[0]) * (norm_predictions[0] * targets[0]) + (norm_predictions[1] - targets[1]) * (norm_predictions[1] - targets[1]);
-    var flag: []const u8 = "match";
-    if (loss != 0) {
-        flag = "-";
-    }
-
-    logger.debug("[{d:.2}, {d:.2}] -> [{d:.2}, {d:.2}] '{s}'", .{ targets[0], targets[1], norm_predictions[0], norm_predictions[1], flag }, @src());
+    const loss = (norm_predictions[0] - targets[0]) * (norm_predictions[0] * targets[0]) + (norm_predictions[1] - targets[1]) * (norm_predictions[1] - targets[1]);
+    const flag: []const u8 = if (loss != 0) "-" else "match";
+    std.log.info("[{d:.2}, {d:.2}] -> [{d:.2}, {d:.2}] '{s}'", .{ targets[0], targets[1], norm_predictions[0], norm_predictions[1], flag });
+    // logger.debug("[{d:.2}, {d:.2}] -> [{d:.2}, {d:.2}] '{s}'", .{ targets[0], targets[1], norm_predictions[0], norm_predictions[1], flag }, @src());
     return loss;
 }
 
@@ -264,11 +261,13 @@ test "evaluate prediction" {
     const allocator = std.testing.allocator;
     var sum_loss: f64 = 0;
     const dataset = try createRetinaDataset(allocator);
-    defer for (dataset) |vo| vo.deinit();
-    defer allocator.free(dataset);
+    defer {
+        for (dataset) |vo| vo.deinit(allocator);
+        allocator.free(dataset);
+    }
     for (dataset) |left_object| {
         for (dataset) |right_object| {
-            var pred = [_]f64{0} ** 4;
+            var pred: [4]f64 = @splat(0);
             sum_loss += try evalPredictions(allocator, &pred, left_object, right_object);
         }
     }

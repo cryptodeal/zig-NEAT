@@ -1,5 +1,6 @@
 const std = @import("std");
-const InnovationType = @import("common.zig").InnovationType;
+
+const InnovationType = @import("root.zig").InnovationType;
 
 /// Innovation serves as a way to record innovations specifically, so that an innovation in one Genome can be
 /// compared with other innovations in the same epoch, and if they are the same innovation, they can both be assigned the
@@ -30,16 +31,12 @@ pub const Innovation = struct {
     is_recurrent: bool = false,
     /// The type of innovation.
     innovation_type: InnovationType,
-    /// Holds reference to underlying allocator, which is used to
-    /// free memory when `deinit` is called.
-    allocator: std.mem.Allocator,
 
     /// Initializes a new Innovation for a Node.
     pub fn initForNode(allocator: std.mem.Allocator, in_node_id: i64, out_node_id: i64, innovation_num_1: i64, innovation_num_2: i64, new_node_id: i64, old_innovation_num: i64) !*Innovation {
-        var self = try allocator.create(Innovation);
+        const self = try allocator.create(Innovation);
         self.* = .{
-            .allocator = allocator,
-            .innovation_type = InnovationType.NewNodeInnType,
+            .innovation_type = .new_node,
             .in_node_id = in_node_id,
             .out_node_id = out_node_id,
             .innovation_num = innovation_num_1,
@@ -52,10 +49,9 @@ pub const Innovation = struct {
 
     /// Initializes a new Innovation for a Link.
     pub fn initForLink(allocator: std.mem.Allocator, in_node_id: i64, out_node_id: i64, innovation_num: i64, weight: f64, trait_id: usize) !*Innovation {
-        var self = try allocator.create(Innovation);
+        const self = try allocator.create(Innovation);
         self.* = .{
-            .allocator = allocator,
-            .innovation_type = InnovationType.NewLinkInnType,
+            .innovation_type = .new_link,
             .in_node_id = in_node_id,
             .out_node_id = out_node_id,
             .innovation_num = innovation_num,
@@ -67,10 +63,9 @@ pub const Innovation = struct {
 
     /// Initializes a new Innovation for a Recurrent Link.
     pub fn initForRecurrentLink(allocator: std.mem.Allocator, in_node_id: i64, out_node_id: i64, innovation_num: i64, weight: f64, trait_id: usize, recur: bool) !*Innovation {
-        var self = try allocator.create(Innovation);
+        const self = try allocator.create(Innovation);
         self.* = .{
-            .allocator = allocator,
-            .innovation_type = InnovationType.NewLinkInnType,
+            .innovation_type = .new_link,
             .in_node_id = in_node_id,
             .out_node_id = out_node_id,
             .innovation_num = innovation_num,
@@ -82,7 +77,7 @@ pub const Innovation = struct {
     }
 
     /// Frees all associated memory.
-    pub fn deinit(self: *Innovation) void {
-        self.allocator.destroy(self);
+    pub fn deinit(self: *Innovation, allocator: std.mem.Allocator) void {
+        allocator.destroy(self);
     }
 };

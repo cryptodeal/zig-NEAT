@@ -1,11 +1,11 @@
 //! The standard TrialRunObserver interface.
 
 const std = @import("std");
+
 const Trial = @import("trial.zig").Trial;
 const Generation = @import("generation.zig").Generation;
-const assert = std.debug.assert;
 
-const TrialRunObserver = @This();
+const Self = @This();
 
 // The type erased pointer to the TrialRunObserver implementation
 ptr: *anyopaque,
@@ -14,11 +14,11 @@ vtable: *const VTable,
 pub const VTable = struct {
     /// Invoked to notify that new trial run just started.
     /// Invoked before any epoch evaluation in that trial run.
-    trialRunStarted: *const fn (ctx: *anyopaque, trial: *Trial) void,
+    trialRunStarted: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, io: std.Io, trial: *Trial) void,
 
     /// Invoked to notify that the trial run just finished.
     /// Invoked after all epochs evaluated or successful solver found.
-    trialRunFinished: *const fn (ctx: *anyopaque, trial: *Trial) void,
+    trialRunFinished: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, io: std.Io, trial: *Trial) void,
 
     /// Invoked to notify that evaluation of specific epoch completed.
     epochEvaluated: *const fn (ctx: *anyopaque, trial: *Trial, epoch: *Generation) void,
@@ -26,37 +26,37 @@ pub const VTable = struct {
 
 /// Invoked to notify that new trial run just started.
 /// Invoked before any epoch evaluation in that trial run.
-pub fn trialRunStarted(self: TrialRunObserver, trial: *Trial) void {
-    self.vtable.trialRunStarted(self.ptr, trial);
+pub fn trialRunStarted(self: Self, allocator: std.mem.Allocator, io: std.Io, trial: *Trial) void {
+    self.vtable.trialRunStarted(self.ptr, allocator, io, trial);
 }
 
 /// Invoked to notify that the trial run just finished.
 /// Invoked after all epochs evaluated or successful solver found.
-pub fn trialRunFinished(self: TrialRunObserver, trial: *Trial) void {
-    self.vtable.trialRunFinished(self.ptr, trial);
+pub fn trialRunFinished(self: Self, allocator: std.mem.Allocator, io: std.Io, trial: *Trial) void {
+    self.vtable.trialRunFinished(self.ptr, allocator, io, trial);
 }
 
 /// Invoked to notify that evaluation of specific epoch completed.
-pub fn epochEvaluated(self: TrialRunObserver, trial: *Trial, epoch: *Generation) void {
+pub fn epochEvaluated(self: Self, trial: *Trial, epoch: *Generation) void {
     self.vtable.epochEvaluated(self.ptr, trial, epoch);
 }
 
 /// Initializes a new TrialRunObserver from the provided pointer to implementation.
-pub fn init(observer: anytype) TrialRunObserver {
+pub fn init(observer: anytype) Self {
     const Ptr = @TypeOf(observer);
     const PtrInfo = @typeInfo(Ptr);
-    assert(PtrInfo == .Pointer); // Must be a pointer
-    assert(PtrInfo.Pointer.size == .One); // Must be a single-item pointer
-    assert(@typeInfo(PtrInfo.Pointer.child) == .Struct); // Must point to a struct
+    std.debug.assert(PtrInfo == .pointer); // Must be a pointer
+    std.debug.assert(PtrInfo.pointer.size == .one); // Must be a single-item pointer
+    std.debug.assert(@typeInfo(PtrInfo.pointer.child) == .@"struct"); // Must point to a struct
     const impl = struct {
-        fn trialRunStarted(ctx: *anyopaque, trial: *Trial) void {
+        fn trialRunStarted(ctx: *anyopaque, allocator: std.mem.Allocator, io: std.Io, trial: *Trial) void {
             const self: Ptr = @ptrCast(@alignCast(ctx));
-            self.trialRunStarted(trial);
+            self.trialRunStarted(allocator, io, trial);
         }
 
-        fn trialRunFinished(ctx: *anyopaque, trial: *Trial) void {
+        fn trialRunFinished(ctx: *anyopaque, allocator: std.mem.Allocator, io: std.Io, trial: *Trial) void {
             const self: Ptr = @ptrCast(@alignCast(ctx));
-            self.trialRunFinished(trial);
+            self.trialRunFinished(allocator, io, trial);
         }
 
         fn epochEvaluated(ctx: *anyopaque, trial: *Trial, epoch: *Generation) void {

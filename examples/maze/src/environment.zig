@@ -1,5 +1,7 @@
 const std = @import("std");
 
+const readFile = @import("zigNEAT").utils.readFile;
+
 /// The maximal allowed speed for maze agent
 pub const max_agent_speed: f64 = 3;
 
@@ -7,16 +9,15 @@ pub const max_agent_speed: f64 = 3;
 pub const Point = struct {
     x: f64 = undefined,
     y: f64 = undefined,
-    allocator: std.mem.Allocator = undefined,
 
     pub fn init(allocator: std.mem.Allocator) !*Point {
-        var self = try allocator.create(Point);
-        self.* = .{ .allocator = allocator };
+        const self = try allocator.create(Point);
+        self.* = .{};
         return self;
     }
 
     pub fn initCoords(allocator: std.mem.Allocator, x: f64, y: f64) !*Point {
-        var self = try Point.init(allocator);
+        const self = try Point.init(allocator);
         self.x = x;
         self.y = y;
         return self;
@@ -28,7 +29,7 @@ pub const Point = struct {
 
     pub fn read(allocator: std.mem.Allocator, data: []const u8) !*Point {
         var self = try Point.init(allocator);
-        var split = std.mem.split(u8, data, " ");
+        var split = std.mem.splitScalar(u8, data, ' ');
         self.x = try std.fmt.parseFloat(f64, split.first());
         self.y = try std.fmt.parseFloat(f64, split.rest());
         return self;
@@ -38,14 +39,14 @@ pub const Point = struct {
         return Point{ .x = self.x, .y = self.y };
     }
 
-    pub fn deinit(self: *Point) void {
-        self.allocator.destroy(self);
+    pub fn deinit(self: *Point, allocator: std.mem.Allocator) void {
+        allocator.destroy(self);
     }
 
     /// Used to determine angle in degrees of vector defined by (0,0)->this Point.
     // The angle is from 0 to 360 degrees counter-clockwise.
     pub fn angle(self: *Point) f64 {
-        var ang = std.math.atan2(f64, self.y, self.x) / @as(f64, std.math.pi) * 180;
+        const ang = std.math.atan2(self.y, self.x) / @as(f64, std.math.pi) * 180;
         if (ang < 0) {
             // lower quadrants (3 and 4)
             return ang + 360;
@@ -55,12 +56,12 @@ pub const Point = struct {
 
     /// rotates this point around another point with given angle in degrees
     pub fn rotate(self: *Point, ang: f64, point: *Point) void {
-        var rad = ang / 180 * @as(f64, std.math.pi);
+        const rad = ang / 180 * @as(f64, std.math.pi);
         self.x -= point.x;
         self.y -= point.y;
 
-        var ox = self.x;
-        var oy = self.y;
+        const ox = self.x;
+        const oy = self.y;
         self.x = @cos(rad) * ox - @sin(rad) * oy;
         self.y = @sin(rad) * ox + @cos(rad) * oy;
 
@@ -70,8 +71,8 @@ pub const Point = struct {
 
     /// finds the distance between this point and another point
     pub fn distance(self: *Point, point: *Point) f64 {
-        var dx = point.x - self.x;
-        var dy = point.y - self.y;
+        const dx = point.x - self.x;
+        const dy = point.y - self.y;
         return @sqrt(dx * dx + dy * dy);
     }
 };
@@ -79,12 +80,10 @@ pub const Point = struct {
 pub const Line = struct {
     a: *Point,
     b: *Point,
-    allocator: std.mem.Allocator = undefined,
 
     pub fn init(allocator: std.mem.Allocator, a: *Point, b: *Point) !*Line {
-        var self = try allocator.create(Line);
+        const self = try allocator.create(Line);
         self.* = .{
-            .allocator = allocator,
             .a = a,
             .b = b,
         };
@@ -96,7 +95,7 @@ pub const Line = struct {
     }
 
     pub fn read(allocator: std.mem.Allocator, data: []const u8) !*Line {
-        var split = std.mem.split(u8, data, " ");
+        var split = std.mem.splitScalar(u8, data, ' ');
         var a = try Point.init(allocator);
         var b = try Point.init(allocator);
         comptime var i: usize = 0;
@@ -113,10 +112,10 @@ pub const Line = struct {
         return Line.init(allocator, a, b);
     }
 
-    pub fn deinit(self: *Line) void {
-        self.a.deinit();
-        self.b.deinit();
-        self.allocator.destroy(self);
+    pub fn deinit(self: *Line, allocator: std.mem.Allocator) void {
+        self.a.deinit(allocator);
+        self.b.deinit(allocator);
+        allocator.destroy(self);
     }
 
     /// finds the midpoint of this line
@@ -130,24 +129,24 @@ pub const Line = struct {
     /// calculates point of intersection between two line segments if it exists
     pub fn intersection(self: *Line, line: *Line) ?Point {
         var pt: ?Point = null;
-        var a = self.a;
-        var b = self.b;
-        var c = line.a;
-        var d = line.b;
+        const a = self.a;
+        const b = self.b;
+        const c = line.a;
+        const d = line.b;
 
-        var r_top = (a.y - c.y) * (d.x - c.x) - (a.x - c.x) * (d.y - c.y);
-        var r_bot = (b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x);
+        const r_top = (a.y - c.y) * (d.x - c.x) - (a.x - c.x) * (d.y - c.y);
+        const r_bot = (b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x);
 
-        var s_top = (a.y - c.y) * (b.x - a.x) - (a.x - c.x) * (b.y - a.y);
-        var s_bot = (b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x);
+        const s_top = (a.y - c.y) * (b.x - a.x) - (a.x - c.x) * (b.y - a.y);
+        const s_bot = (b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x);
 
         if (r_bot == 0 or s_bot == 0) {
             // lines are parallel
             return pt;
         }
 
-        var r = r_top / r_bot;
-        var s = s_top / s_bot;
+        const r = r_top / r_bot;
+        const s = s_top / s_bot;
         if (r > 0 and r < 1 and s > 0 and s < 1) {
             pt = Point{ .x = a.x + r * (b.x - a.x), .y = a.y + r * (b.y - a.y) };
         }
@@ -156,23 +155,23 @@ pub const Line = struct {
 
     /// find distance between Line segment and the Point
     pub fn distance(self: *Line, p: *Point) f64 {
-        var utop = (p.x - self.a.x) * (self.b.x - self.a.x) + (p.y - self.a.y) * (self.b.y - self.a.y);
+        const utop = (p.x - self.a.x) * (self.b.x - self.a.x) + (p.y - self.a.y) * (self.b.y - self.a.y);
         var ubot = self.a.distance(self.b);
         ubot *= ubot;
         if (ubot == 0) {
             return 0;
         }
 
-        var u = utop / ubot;
+        const u = utop / ubot;
         if (u < 0 or u > 1) {
-            var d1 = self.a.distance(p);
-            var d2 = self.b.distance(p);
+            const d1 = self.a.distance(p);
+            const d2 = self.b.distance(p);
             if (d1 < d2) {
                 return d1;
             }
             return d2;
         }
-        var pt = Point{};
+        var pt: Point = .{};
         pt.x = self.a.x + u * (self.b.x - self.a.x);
         pt.y = self.a.y + u * (self.b.y - self.a.y);
         return pt.distance(p);
@@ -215,12 +214,9 @@ pub const Agent = struct {
     /// stores range finder outputs
     range_finders: []f64,
 
-    allocator: std.mem.Allocator,
-
     pub fn init(allocator: std.mem.Allocator) !*Agent {
-        var self = try allocator.create(Agent);
+        const self = try allocator.create(Agent);
         self.* = .{
-            .allocator = allocator,
             .range_finder_angles = try allocator.alloc(f64, 6),
             .radar_angles1 = try allocator.alloc(f64, 4),
             .radar_angles2 = try allocator.alloc(f64, 4),
@@ -233,20 +229,19 @@ pub const Agent = struct {
         return self;
     }
 
-    pub fn deinit(self: *Agent) void {
-        self.location.deinit();
-        self.allocator.free(self.range_finder_angles);
-        self.allocator.free(self.radar_angles1);
-        self.allocator.free(self.radar_angles2);
-        self.allocator.free(self.range_finders);
-        self.allocator.free(self.radar);
-        self.allocator.destroy(self);
+    pub fn deinit(self: *Agent, allocator: std.mem.Allocator) void {
+        self.location.deinit(allocator);
+        allocator.free(self.range_finder_angles);
+        allocator.free(self.radar_angles1);
+        allocator.free(self.radar_angles2);
+        allocator.free(self.range_finders);
+        allocator.free(self.radar);
+        allocator.destroy(self);
     }
 
     pub fn clone(self: *Agent, allocator: std.mem.Allocator) !*Agent {
-        var new_agent = try allocator.create(Agent);
+        const new_agent = try allocator.create(Agent);
         new_agent.* = .{
-            .allocator = allocator,
             .location = try self.location.clone(allocator),
             .heading = self.heading,
             .speed = self.speed,
@@ -291,12 +286,9 @@ pub const Environment = struct {
     /// Agent's initial distance from the exit
     initial_distance: f64 = undefined,
 
-    allocator: std.mem.Allocator,
-
     pub fn clone(self: *Environment, allocator: std.mem.Allocator) !*Environment {
-        var new_env = try allocator.create(Environment);
+        const new_env = try allocator.create(Environment);
         new_env.* = .{
-            .allocator = allocator,
             .hero = try self.hero.clone(allocator),
             .lines = try allocator.alloc(*Line, self.lines.len),
             .maze_exit = try self.maze_exit.clone(allocator),
@@ -314,39 +306,24 @@ pub const Environment = struct {
         return new_env;
     }
 
-    pub fn readFromFile(allocator: std.mem.Allocator, path: []const u8) !*Environment {
-        // read the file
-        const dir_path = std.fs.path.dirname(path);
-        const file_name = std.fs.path.basename(path);
-        var file_dir: std.fs.Dir = undefined;
-        defer file_dir.close();
-        if (dir_path != null) {
-            file_dir = try std.fs.cwd().makeOpenPath(dir_path.?, .{});
-        } else {
-            file_dir = std.fs.cwd();
-        }
-        var file = try file_dir.openFile(file_name, .{});
-        defer file.close();
-        const file_size = (try file.stat()).size;
-        var buf = try allocator.alloc(u8, file_size);
+    pub fn readFromFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !*Environment {
+        const buf = try readFile(allocator, io, path);
         defer allocator.free(buf);
-        try file.reader().readNoEof(buf);
 
         // init environment
         var self = try allocator.create(Environment);
-        errdefer self.deinit();
+        errdefer self.deinit(allocator);
         self.* = .{
-            .allocator = allocator,
             .hero = try Agent.init(allocator),
         };
-        var lines = std.ArrayList(*Line).init(allocator);
+        var lines: std.ArrayList(*Line) = .empty;
 
         // parse file
-        var new_line_iterator = std.mem.split(u8, buf, "\n");
+        var new_line_iterator = std.mem.splitScalar(u8, buf, '\n');
         var idx: usize = 0;
         var num_lines: usize = 0;
         while (new_line_iterator.next()) |raw_line| {
-            var line = std.mem.trim(u8, raw_line, &std.ascii.whitespace);
+            const line = std.mem.trim(u8, raw_line, &std.ascii.whitespace);
             if (line.len == 0 or std.mem.startsWith(u8, line, "#")) continue; // skip empty lines and comments
             switch (idx) {
                 // read in how many line segments
@@ -359,16 +336,16 @@ pub const Environment = struct {
                 3 => self.maze_exit = try Point.read(allocator, line),
                 // read maze line segments
                 else => {
-                    var maze_line = try Line.read(allocator, line);
-                    try lines.append(maze_line);
+                    const maze_line = try Line.read(allocator, line);
+                    try lines.append(allocator, maze_line);
                 },
             }
             idx += 1;
         }
-        self.lines = try lines.toOwnedSlice();
+        self.lines = try lines.toOwnedSlice(allocator);
 
         if (num_lines != self.lines.len) {
-            std.debug.print("Expected: {d} maze lines, but was read only: {d}", .{ num_lines, self.lines.len });
+            std.log.debug("Expected: {d} maze lines, but was read only: {d}", .{ num_lines, self.lines.len });
             return error.MalformedMazeFile;
         }
 
@@ -382,20 +359,20 @@ pub const Environment = struct {
         return self;
     }
 
-    pub fn deinit(self: *Environment) void {
-        self.hero.deinit();
-        self.maze_exit.deinit();
+    pub fn deinit(self: *Environment, allocator: std.mem.Allocator) void {
+        self.hero.deinit(allocator);
+        self.maze_exit.deinit(allocator);
         for (self.lines) |line| {
-            line.deinit();
+            line.deinit(allocator);
         }
-        self.allocator.free(self.lines);
-        self.allocator.destroy(self);
+        allocator.free(self.lines);
+        allocator.destroy(self);
     }
 
     /// create neural net inputs from maze agent sensors
     pub fn getInputs(self: *Environment, allocator: std.mem.Allocator) ![]f64 {
-        var inputs_size: usize = self.hero.range_finders.len + self.hero.radar.len + 1;
-        var inputs = try allocator.alloc(f64, inputs_size);
+        const inputs_size: usize = self.hero.range_finders.len + self.hero.radar.len + 1;
+        const inputs = try allocator.alloc(f64, inputs_size);
         // bias
         inputs[0] = 1;
 
@@ -404,7 +381,7 @@ pub const Environment = struct {
         while (i < self.hero.range_finders.len) : (i += 1) {
             inputs[i + 1] = self.hero.range_finders[i] / self.hero.range_finder_range;
             if (std.math.isNan(inputs[i + 1])) {
-                std.debug.print("NAN in inputs from range finders\n", .{});
+                std.log.debug("NAN in inputs from range finders", .{});
                 return error.NanInInputs;
             }
         }
@@ -413,7 +390,7 @@ pub const Environment = struct {
         for (self.hero.radar, 0..) |v, j| {
             inputs[i + j] = v;
             if (std.math.isNan(inputs[i + j])) {
-                std.debug.print("NAN in inputs from range finders\n", .{});
+                std.log.debug("NAN in inputs from range finders\n", .{});
                 return error.NanInInputs;
             }
         }
@@ -424,7 +401,7 @@ pub const Environment = struct {
     /// transform neural net outputs into angular velocity and speed
     pub fn applyOutputs(self: *Environment, o1: f64, o2: f64) !void {
         if (std.math.isNan(o1) or std.math.isNan(o2)) {
-            std.debug.print("OUTPUT is NAN\n", .{});
+            std.log.debug("OUTPUT is NAN\n", .{});
             return error.OutputIsNaN;
         }
 
@@ -450,23 +427,23 @@ pub const Environment = struct {
         if (self.exit_found) return;
 
         // get horizontal and vertical velocity components
-        var vx = @cos(self.hero.heading / 180 * @as(f64, std.math.pi)) * self.hero.speed;
-        var vy = @sin(self.hero.heading / 180 * @as(f64, std.math.pi)) * self.hero.speed;
+        const vx = @cos(self.hero.heading / 180 * @as(f64, std.math.pi)) * self.hero.speed;
+        const vy = @sin(self.hero.heading / 180 * @as(f64, std.math.pi)) * self.hero.speed;
 
         if (std.math.isNan(vx)) {
-            std.debug.print("VX is NAN\n", .{});
+            std.log.debug("VX is NAN\n", .{});
             return error.VxIsNaN;
         }
 
         if (std.math.isNan(vy)) {
-            std.debug.print("VY is NAN\n", .{});
+            std.log.debug("VY is NAN\n", .{});
             return error.VyIsNaN;
         }
 
         // Update agent heading
         self.hero.heading += self.hero.angular_velocity;
         if (std.math.isNan(self.hero.angular_velocity)) {
-            std.debug.print("Agent's Angular Velocity is NAN\n", .{});
+            std.log.debug("Agent's Angular Velocity is NAN\n", .{});
             return error.AngularVelocityIsNaN;
         }
 
@@ -478,7 +455,7 @@ pub const Environment = struct {
         }
 
         // find next agent's location
-        var new_loc = Point{
+        var new_loc: Point = .{
             .x = vx + self.hero.location.x,
             .y = vy + self.hero.location.y,
         };
@@ -496,8 +473,7 @@ pub const Environment = struct {
     /// tests whether agent location is within maze exit range
     pub fn testExitFoundByAgent(self: *Environment) bool {
         if (self.exit_found) return true;
-
-        var dist = self.agentDistanceToExit();
+        const dist = self.agentDistanceToExit();
         return dist < self.exit_found_range;
     }
 
@@ -510,10 +486,10 @@ pub const Environment = struct {
         // iterate through each sensor and find distance to maze lines with agent's range finder sensors
         for (self.hero.range_finder_angles, 0..) |angle, i| {
             // radians...
-            var rad = angle / 180 * @as(f64, std.math.pi);
+            const rad = angle / 180 * @as(f64, std.math.pi);
 
             // project a point from the hero's location outwards
-            var projection_point = Point{
+            var projection_point: Point = .{
                 .x = self.hero.location.x + @cos(rad) * self.hero.range_finder_range,
                 .y = self.hero.location.y + @sin(rad) * self.hero.range_finder_range,
             };
@@ -522,7 +498,7 @@ pub const Environment = struct {
             projection_point.rotate(self.hero.heading, self.hero.location);
 
             // create a line segment from the hero's location to projected
-            var projection_line = Line{
+            var projection_line: Line = .{
                 .a = self.hero.location,
                 .b = &projection_point,
             };
@@ -535,7 +511,7 @@ pub const Environment = struct {
                 var intersection = line.intersection(&projection_line);
                 if (intersection != null) {
                     // if so, then update the range to the distance
-                    var found_range = intersection.?.distance(self.hero.location);
+                    const found_range = intersection.?.distance(self.hero.location);
 
                     // we want the closest intersection
                     if (found_range < min_range) {
@@ -545,7 +521,7 @@ pub const Environment = struct {
             }
 
             if (std.math.isNan(min_range)) {
-                std.debug.print("RANGE is NAN\n", .{});
+                std.log.debug("RANGE is NAN\n", .{});
                 return error.RangeIsNaN;
             }
             self.hero.range_finders[i] = min_range;
@@ -565,7 +541,7 @@ pub const Environment = struct {
 
         // what angle is the vector between target & agent (agent is placed into (0,0) with zero heading angle due
         // to the affine transforms above)
-        var angle = target.angle();
+        const angle = target.angle();
 
         // fire the appropriate radar sensor
         for (self.hero.radar_angles1, 0..) |_, i| {
@@ -587,12 +563,12 @@ pub const Environment = struct {
     }
 
     /// used to format Environment for printing (or capture val as string)
-    pub fn format(value: Environment, comptime _: []const u8, _: std.fmt.FormatOptions, writer: anytype) !void {
-        try writer.print("MAZE\nHero at: {d:.1}, {d:.1}\n", .{ value.hero.location.x, value.hero.location.y });
-        try writer.print("Exit at: {d:.1}, {d:.1}\n", .{ value.maze_exit.x, value.maze_exit.y });
-        try writer.print("Initial distance from exit: {d}, # of simulation steps: {d}, path sampling size: {d} \n", .{ value.initial_distance, value.time_steps, value.sample_size });
+    pub fn format(self: Environment, writer: *std.Io.Writer) !void {
+        try writer.print("MAZE\nHero at: {d:.1}, {d:.1}\n", .{ self.hero.location.x, self.hero.location.y });
+        try writer.print("Exit at: {d:.1}, {d:.1}\n", .{ self.maze_exit.x, self.maze_exit.y });
+        try writer.print("Initial distance from exit: {d}, # of simulation steps: {d}, path sampling size: {d} \n", .{ self.initial_distance, self.time_steps, self.sample_size });
         try writer.print("Lines:\n", .{});
-        for (value.lines) |line| {
+        for (self.lines) |line| {
             try writer.print("\t[{d:.1}, {d:.1}] -> [{d:.1}, {d:.1}]\n", .{ line.a.x, line.a.y, line.b.x, line.b.y });
         }
     }
@@ -600,63 +576,63 @@ pub const Environment = struct {
 
 test "Point angle" {
     // 0°
-    var p = Point{ .x = 1, .y = 0 };
+    var p: Point = .{ .x = 1, .y = 0 };
     var angle = p.angle();
-    try std.testing.expect(angle == 0);
+    try std.testing.expectEqual(@as(f64, 0), angle);
 
     // 90°
     p.x = 0;
     p.y = 1;
     angle = p.angle();
-    try std.testing.expect(angle == 90);
+    try std.testing.expectEqual(@as(f64, 90), angle);
 
     // 180°
     p.x = -1;
     p.y = 0;
     angle = p.angle();
-    try std.testing.expect(angle == 180);
+    try std.testing.expectEqual(@as(f64, 180), angle);
 
     // 270°
     p.x = 0;
     p.y = -1;
     angle = p.angle();
-    try std.testing.expect(angle == 270);
+    try std.testing.expectEqual(@as(f64, 270), angle);
 
     // 45°
     p.x = 1;
     p.y = 1;
     angle = p.angle();
-    try std.testing.expect(angle == 45);
+    try std.testing.expectEqual(@as(f64, 45), angle);
 
     // 135°
     p.x = -1;
     p.y = 1;
     angle = p.angle();
-    try std.testing.expect(angle == 135);
+    try std.testing.expectEqual(@as(f64, 135), angle);
 
     // 225°
     p.x = -1;
     p.y = -1;
     angle = p.angle();
-    try std.testing.expect(angle == 225);
+    try std.testing.expectEqual(@as(f64, 225), angle);
 
     // 315°
     p.x = 1;
     p.y = -1;
     angle = p.angle();
-    try std.testing.expect(angle == 315);
+    try std.testing.expectEqual(@as(f64, 315), angle);
 }
 
 test "Point rotate" {
     var p = Point{ .x = 2, .y = 1 };
     var p2 = Point{ .x = 1, .y = 1 };
     p.rotate(90, &p2);
-    try std.testing.expect(p.x == 1);
-    try std.testing.expect(p.y == 2);
+    try std.testing.expectEqual(@as(f64, 1), p.x);
+    try std.testing.expectEqual(@as(f64, 2), p.y);
 
     p.rotate(180, &p2);
     try std.testing.expectApproxEqAbs(@as(f64, 1.0), p.x, 0.00000001);
-    try std.testing.expect(p.y == 0);
+    try std.testing.expectEqual(@as(f64, 0), p.y);
 }
 
 test "Point distance" {
@@ -664,96 +640,96 @@ test "Point distance" {
     var p1 = Point{ .x = 5, .y = 1 };
 
     var d = p.distance(&p1);
-    try std.testing.expect(d == 3);
+    try std.testing.expectEqual(@as(f64, 3), d);
 
     var p2 = Point{ .x = 5, .y = 3 };
     d = p.distance(&p2);
-    var expected = @sqrt(@as(f64, 13));
-    try std.testing.expectApproxEqAbs(expected, d, 0.00000001);
+    const expected = @sqrt(@as(f64, 13));
+    try std.testing.expectApproxEqAbs(@as(f64, expected), d, 0.00000001);
 }
 
 test "Point read from string" {
-    var allocator = std.testing.allocator;
+    const allocator = std.testing.allocator;
     const str = "10 20";
     var point = try Point.read(allocator, str);
-    defer point.deinit();
-    try std.testing.expect(point.x == 10);
-    try std.testing.expect(point.y == 20);
+    defer point.deinit(allocator);
+    try std.testing.expectEqual(@as(f64, 10), point.x);
+    try std.testing.expectEqual(@as(f64, 20), point.y);
 }
 
 test "Line intersection" {
-    var p1a = Point{ .x = 1, .y = 1 };
-    var p1b = Point{ .x = 5, .y = 5 };
-    var l1 = Line{ .a = &p1a, .b = &p1b };
-    var p2a = Point{ .x = 1, .y = 5 };
-    var p2b = Point{ .x = 5, .y = 1 };
-    var l2 = Line{ .a = &p2a, .b = &p2b };
+    var p1a: Point = .{ .x = 1, .y = 1 };
+    var p1b: Point = .{ .x = 5, .y = 5 };
+    var l1: Line = .{ .a = &p1a, .b = &p1b };
+    var p2a: Point = .{ .x = 1, .y = 5 };
+    var p2b: Point = .{ .x = 5, .y = 1 };
+    var l2: Line = .{ .a = &p2a, .b = &p2b };
 
     // test intersection
     var p = l1.intersection(&l2);
     try std.testing.expect(p != null);
-    try std.testing.expect(p.?.x == 3);
-    try std.testing.expect(p.?.y == 3);
+    try std.testing.expectEqual(@as(f64, 3), p.?.x);
+    try std.testing.expectEqual(@as(f64, 3), p.?.y);
 
     // test parallel
-    var p3a = Point{ .x = 2, .y = 1 };
-    var p3b = Point{ .x = 6, .y = 1 };
-    var l3 = Line{ .a = &p3a, .b = &p3b };
+    var p3a: Point = .{ .x = 2, .y = 1 };
+    var p3b: Point = .{ .x = 6, .y = 1 };
+    var l3: Line = .{ .a = &p3a, .b = &p3b };
     p = l1.intersection(&l3);
-    try std.testing.expect(p == null);
+    try std.testing.expectEqual(@as(?Point, null), p);
 
     // test no intersection by coordinates
-    var p4a = Point{ .x = 4, .y = 4 };
-    var p4b = Point{ .x = 6, .y = 1 };
-    var l4 = Line{ .a = &p4a, .b = &p4b };
+    var p4a: Point = .{ .x = 4, .y = 4 };
+    var p4b: Point = .{ .x = 6, .y = 1 };
+    var l4: Line = .{ .a = &p4a, .b = &p4b };
     p = l1.intersection(&l4);
-    try std.testing.expect(p == null);
+    try std.testing.expectEqual(@as(?Point, null), p);
 }
 
 test "Line distance" {
-    var p1a = Point{ .x = 1, .y = 1 };
-    var p1b = Point{ .x = 5, .y = 1 };
-    var l = Line{ .a = &p1a, .b = &p1b };
-    var p = Point{ .x = 4, .y = 3 };
-    var d = l.distance(&p);
-    try std.testing.expect(d == 2);
+    var p1a: Point = .{ .x = 1, .y = 1 };
+    var p1b: Point = .{ .x = 5, .y = 1 };
+    var l: Line = .{ .a = &p1a, .b = &p1b };
+    var p: Point = .{ .x = 4, .y = 3 };
+    const d = l.distance(&p);
+    try std.testing.expectEqual(@as(f64, 2), d);
 }
 
 test "Line length" {
-    var p1a = Point{ .x = 1, .y = 1 };
-    var p1b = Point{ .x = 5, .y = 1 };
-    var l = Line{ .a = &p1a, .b = &p1b };
-    var length = l.length();
-    try std.testing.expect(length == 4);
+    var p1a: Point = .{ .x = 1, .y = 1 };
+    var p1b: Point = .{ .x = 5, .y = 1 };
+    var l: Line = .{ .a = &p1a, .b = &p1b };
+    const length = l.length();
+    try std.testing.expectEqual(@as(f64, 4), length);
 }
 
 test "Line read from string" {
-    var allocator = std.testing.allocator;
+    const allocator = std.testing.allocator;
     const str = "10 20 30 40";
     var line = try Line.read(allocator, str);
-    defer line.deinit();
+    defer line.deinit(allocator);
 
-    try std.testing.expect(line.a.x == 10);
-    try std.testing.expect(line.a.y == 20);
-    try std.testing.expect(line.b.x == 30);
-    try std.testing.expect(line.b.y == 40);
+    try std.testing.expectEqual(@as(f64, 10), line.a.x);
+    try std.testing.expectEqual(@as(f64, 20), line.a.y);
+    try std.testing.expectEqual(@as(f64, 30), line.b.x);
+    try std.testing.expectEqual(@as(f64, 40), line.b.y);
 }
 
 test "Environment" {
-    var allocator = std.testing.allocator;
-    var env = try Environment.readFromFile(allocator, "data/medium_maze.txt");
-    defer env.deinit();
+    const allocator = std.testing.allocator;
+    var env = try Environment.readFromFile(allocator, std.testing.io, "data/medium_maze.txt");
+    defer env.deinit(allocator);
 
-    try std.testing.expect(env.hero.location.x == 30);
-    try std.testing.expect(env.hero.location.y == 22);
-    try std.testing.expect(env.lines.len == 11);
-    try std.testing.expect(env.maze_exit.x == 270);
-    try std.testing.expect(env.maze_exit.y == 100);
+    try std.testing.expectEqual(@as(f64, 30), env.hero.location.x);
+    try std.testing.expectEqual(@as(f64, 22), env.hero.location.y);
+    try std.testing.expectEqual(@as(usize, 11), env.lines.len);
+    try std.testing.expectEqual(@as(f64, 270), env.maze_exit.x);
+    try std.testing.expectEqual(@as(f64, 100), env.maze_exit.y);
 
     var lines = try allocator.alloc(*Line, 11);
     defer {
         for (lines) |l| {
-            l.deinit();
+            l.deinit(allocator);
         }
         allocator.free(lines);
     }
@@ -770,10 +746,10 @@ test "Environment" {
     lines[10] = try Line.init(allocator, try Point.initCoords(allocator, 271, 135), try Point.initCoords(allocator, 237, 88));
 
     for (lines, 0..) |line, i| {
-        try std.testing.expect(line.a.x == env.lines[i].a.x);
-        try std.testing.expect(line.a.y == env.lines[i].a.y);
-        try std.testing.expect(line.b.x == env.lines[i].b.x);
-        try std.testing.expect(line.b.y == env.lines[i].b.y);
+        try std.testing.expectEqual(line.a.x, env.lines[i].a.x);
+        try std.testing.expectEqual(line.a.y, env.lines[i].a.y);
+        try std.testing.expectEqual(line.b.x, env.lines[i].b.x);
+        try std.testing.expectEqual(line.b.y, env.lines[i].b.y);
     }
 }
 

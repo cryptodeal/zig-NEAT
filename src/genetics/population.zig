@@ -1,18 +1,12 @@
 const std = @import("std");
-const opt = @import("../opts.zig");
-const neat_species = @import("species.zig");
-const neat_organism = @import("organism.zig");
-const neat_genome = @import("genome.zig");
-const common = @import("common.zig");
-const neat_innovation = @import("innovation.zig");
 
-const Species = neat_species.Species;
-const createFirstSpecies = neat_species.createFirstSpecies;
-const Organism = neat_organism.Organism;
-const Innovation = neat_innovation.Innovation;
-const Options = opt.Options;
-const Genome = neat_genome.Genome;
-const MutatorType = common.MutatorType;
+const Species = @import("species.zig").Species;
+const createFirstSpecies = @import("species.zig").createFirstSpecies;
+const Organism = @import("organism.zig").Organism;
+const Innovation = @import("innovation.zig").Innovation;
+const Options = @import("../opts.zig").Options;
+const Genome = @import("genome.zig").Genome;
+const MutatorType = @import("root.zig").MutatorType;
 
 /// Data structure representing a group of Organisms and the Species they belong to.
 pub const Population = struct {
@@ -47,25 +41,20 @@ pub const Population = struct {
     /// Holds the genetic innovations of the most recent Generation.
     innovations: std.ArrayList(*Innovation),
     // The next innovation number for the Population.
-    next_innov_number: std.atomic.Atomic(i64) = undefined,
+    next_innov_number: std.atomic.Value(i64) = undefined,
     // The next node Id for the Population.
-    next_node_id: std.atomic.Atomic(i64) = undefined,
+    next_node_id: std.atomic.Value(i64) = undefined,
 
     // The Mutex used to guard against concurrent modifications.
-    mutex: std.Thread.Mutex = .{},
-
-    /// Holds reference to underlying allocator, which is used to
-    /// free memory when `deinit` is called.
-    allocator: std.mem.Allocator,
+    mutex: std.Io.Mutex = .init,
 
     /// Initializes a new empty Population.
     pub fn rawInit(allocator: std.mem.Allocator) !*Population {
-        var self = try allocator.create(Population);
+        const self = try allocator.create(Population);
         self.* = .{
-            .allocator = allocator,
-            .species = std.ArrayList(*Species).init(allocator),
-            .organisms = std.ArrayList(*Organism).init(allocator),
-            .innovations = std.ArrayList(*Innovation).init(allocator),
+            .species = .empty,
+            .organisms = .empty,
+            .innovations = .empty,
         };
         return self;
     }
@@ -73,9 +62,9 @@ pub const Population = struct {
     /// Initializes a new Population from a single Genome, which is used to spawn the
     /// Organisms which comprise the Population. The resulting Organisms are then speciated
     /// to form the initial Species of the Population.
-    pub fn init(allocator: std.mem.Allocator, rand: std.rand.Random, g: *Genome, opts: *Options) !*Population {
+    pub fn init(allocator: std.mem.Allocator, rand: std.Random, g: *Genome, opts: *Options) !*Population {
         if (opts.pop_size <= 0) {
-            std.debug.print("wrong population size in the context: {d}\n", .{opts.pop_size});
+            std.log.debug("wrong population size in the context: {d}\n", .{opts.pop_size});
             return error.InvalidPopulationSize;
         }
         var self = try Population.rawInit(allocator);
@@ -86,34 +75,34 @@ pub const Population = struct {
     /// Initializes a new Population of random topologies by spawning Organisms created from
     /// random Genomes. The resulting Organisms are then speciated to form the initial Species
     /// of the Population.
-    pub fn initRandom(allocator: std.mem.Allocator, rand: std.rand.Random, in: usize, out: usize, max_hidden: usize, recurrent: bool, link_prob: f64, opts: *Options) !*Population {
+    pub fn initRandom(allocator: std.mem.Allocator, rand: std.Random, in: usize, out: usize, max_hidden: usize, recurrent: bool, link_prob: f64, opts: *Options) !*Population {
         if (opts.pop_size <= 0) {
-            std.debug.print("wrong population size in the options: {d}", .{opts.pop_size});
+            std.log.debug("wrong population size in the options: {d}\n", .{opts.pop_size});
             return error.InvalidPopulationSize;
         }
 
         var self = try Population.rawInit(allocator);
         var count: usize = 0;
         while (count < opts.pop_size) : (count += 1) {
-            var gen = try Genome.initRand(allocator, rand, @as(i64, @intCast(count)), @as(i64, @intCast(in)), @as(i64, @intCast(out)), rand.intRangeLessThan(i64, 0, @as(i64, @intCast(max_hidden))), @as(i64, @intCast(max_hidden)), recurrent, link_prob);
-            var org = try Organism.init(allocator, 0.0, gen, 1);
-            try self.organisms.append(org);
+            const gen = try Genome.initRand(allocator, rand, @as(i64, @intCast(count)), @as(i64, @intCast(in)), @as(i64, @intCast(out)), rand.intRangeLessThan(i64, 0, @as(i64, @intCast(max_hidden))), @as(i64, @intCast(max_hidden)), recurrent, link_prob);
+            const org = try Organism.init(allocator, 0.0, gen, 1);
+            try self.organisms.append(allocator, org);
         }
-        self.next_node_id = std.atomic.Atomic(i64).init(@as(i64, @intCast(in + out + max_hidden + 1)));
-        self.next_innov_number = std.atomic.Atomic(i64).init(@as(i64, @intCast((in + out + max_hidden) * (in + out + max_hidden) + 1)));
+        self.next_node_id = .init(@as(i64, @intCast(in + out + max_hidden + 1)));
+        self.next_innov_number = .init(@as(i64, @intCast((in + out + max_hidden) * (in + out + max_hidden) + 1)));
         try self.speciate(allocator, opts, self.organisms.items);
         return self;
     }
 
     /// Frees all associated memory.
-    pub fn deinit(self: *Population) void {
+    pub fn deinit(self: *Population, allocator: std.mem.Allocator) void {
         // may need to iterate through each list to free items
-        for (self.species.items) |s| s.deinit();
-        self.species.deinit();
-        self.organisms.deinit();
-        for (self.innovations.items) |i| i.deinit();
-        self.innovations.deinit();
-        self.allocator.destroy(self);
+        for (self.species.items) |s| s.deinit(allocator);
+        self.species.deinit(allocator);
+        self.organisms.deinit(allocator);
+        for (self.innovations.items) |i| i.deinit(allocator);
+        self.innovations.deinit(allocator);
+        allocator.destroy(self);
     }
 
     /// Runs verification on all Genomes in this Population (Debugging).
@@ -126,21 +115,21 @@ pub const Population = struct {
 
     /// Get the next Node Id of the Population and increment.
     pub fn getNextNodeId(self: *Population) i64 {
-        var res = self.next_node_id.fetchAdd(1, .Monotonic);
+        const res = self.next_node_id.fetchAdd(1, .monotonic);
         return res + 1;
     }
 
     /// Get the next Innovation number of the Population and increment.
     pub fn getNextInnovationNumber(self: *Population) i64 {
-        var res = self.next_innov_number.fetchAdd(1, .Monotonic);
+        const res = self.next_innov_number.fetchAdd(1, .monotonic);
         return res + 1;
     }
 
     /// Stores the given Innovation in the Population.
-    pub fn storeInnovation(self: *Population, innovation: *Innovation) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-        try self.innovations.append(innovation);
+    pub fn storeInnovation(self: *Population, allocator: std.mem.Allocator, io: std.Io, innovation: *Innovation) !void {
+        try self.mutex.lock(io);
+        defer self.mutex.unlock(io);
+        try self.innovations.append(allocator, innovation);
     }
 
     /// Get all current Innovations of the Population.
@@ -150,22 +139,22 @@ pub const Population = struct {
 
     /// Creates a population from Genome g. The new Population will have the same topology as g
     /// with link weights slightly perturbed from g's.
-    pub fn spawn(self: *Population, allocator: std.mem.Allocator, rand: std.rand.Random, g: *Genome, opts: *Options) !void {
+    pub fn spawn(self: *Population, allocator: std.mem.Allocator, rand: std.Random, g: *Genome, opts: *Options) !void {
         var count: usize = 0;
         while (count < opts.pop_size) : (count += 1) {
             // make genome duplicate for new organism
             var new_genome = try g.duplicate(allocator, @as(i64, @intCast(count)));
             // introduce initial mutations
-            _ = try new_genome.mutateLinkWeights(rand, 1.0, 1.0, MutatorType.GaussianMutator);
+            _ = try new_genome.mutateLinkWeights(rand, 1.0, 1.0, .gaussian);
             // create organism for new genome
-            var new_organism = try Organism.init(allocator, 0, new_genome, 1);
-            try self.organisms.append(new_organism);
+            const new_organism = try Organism.init(allocator, 0, new_genome, 1);
+            try self.organisms.append(allocator, new_organism);
         }
         // keep track of innovation and node number
-        var next_node_id = try g.getLastNodeId();
-        self.next_node_id = std.atomic.Atomic(i64).init(next_node_id + 1);
-        self.next_innov_number = std.atomic.Atomic(i64).init(try g.getNextGeneInnovNum());
-        _ = self.next_innov_number.fetchSub(1, .Monotonic);
+        const next_node_id = try g.getLastNodeId();
+        self.next_node_id = .init(next_node_id + 1);
+        self.next_innov_number = .init(try g.getNextGeneInnovNum());
+        _ = self.next_innov_number.fetchSub(1, .monotonic);
 
         try self.speciate(allocator, opts, self.organisms.items);
     }
@@ -184,7 +173,7 @@ pub const Population = struct {
             }
         }
         if (!best_ok and !best_species_reproduced) {
-            std.debug.print("best species died without offspring\n", .{});
+            std.log.debug("best species died without offspring\n", .{});
             return error.BestSpeciesDiedWithoutOffspring;
         }
     }
@@ -193,7 +182,7 @@ pub const Population = struct {
     /// Any Organism that is not compatible with the first Organism in any existing Species becomes a new Species.
     pub fn speciate(self: *Population, allocator: std.mem.Allocator, opts: *Options, organisms: []*Organism) !void {
         if (organisms.len == 0) {
-            std.debug.print("no organisms to speciate from\n", .{});
+            std.log.debug("no organisms to speciate from\n", .{});
             return error.NoOrganismsToSpeciateFrom;
         }
 
@@ -204,7 +193,7 @@ pub const Population = struct {
                 try createFirstSpecies(allocator, self, curr_org);
             } else {
                 if (opts.compat_threshold == 0) {
-                    std.debug.print("compatibility threshold is set to ZERO; will not find any compatible species\n", .{});
+                    std.log.debug("compatibility threshold is set to ZERO; will not find any compatible species\n", .{});
                     return error.CompatibilityThresholdIsZero;
                 }
                 // for each organism, search for a species it is compatible with
@@ -212,10 +201,10 @@ pub const Population = struct {
                 var best_compatible: ?*Species = null;
                 var best_compat_value = std.math.inf(f64);
                 for (self.species.items) |curr_species| {
-                    var comp_org = curr_species.firstOrganism();
+                    const comp_org = curr_species.firstOrganism();
                     // compare current organism with first organism in current species
                     if (comp_org != null) {
-                        var curr_compat = curr_org.genotype.compatability(comp_org.?.genotype, opts);
+                        const curr_compat = curr_org.genotype.compatability(comp_org.?.genotype, opts);
                         if (curr_compat < opts.compat_threshold and curr_compat < best_compat_value) {
                             best_compatible = curr_species;
                             best_compat_value = curr_compat;
@@ -225,7 +214,7 @@ pub const Population = struct {
                 }
                 if (best_compatible != null and done) {
                     // found compatible species, so add the current organism to it
-                    try best_compatible.?.addOrganism(curr_org);
+                    try best_compatible.?.addOrganism(allocator, curr_org);
                     // point organism to its species
                     curr_org.species = best_compatible.?;
                 } else {
@@ -238,11 +227,10 @@ pub const Population = struct {
 
     /// Removes zero offspring Species from this population, i.e. Species which will not have any offspring
     /// Organisms belonging to it after reproduction cycle has ended due to its fitness stagnation.
-    pub fn purgeZeroOffspringSpecies(self: *Population, allocator: std.mem.Allocator, generation: usize) !void {
-        _ = generation;
+    pub fn purgeZeroOffspringSpecies(self: *Population, allocator: std.mem.Allocator, _: usize) !void {
         // used to compute avg fitness over all Organisms
         var total: f64 = 0.0;
-        var total_organisms: i64 = @as(i64, @intCast(self.organisms.items.len));
+        const total_organisms: i64 = @as(i64, @intCast(self.organisms.items.len));
 
         // go through organisms, adding fitness to compute avg
         for (self.organisms.items) |o| {
@@ -250,7 +238,7 @@ pub const Population = struct {
         }
 
         // avg modified fitness amonst ALL organisms
-        var overall_avg = total / @as(f64, @floatFromInt(total_organisms));
+        const overall_avg = total / @as(f64, @floatFromInt(total_organisms));
 
         // compute expected number of offspring that can be used only when they accumulate above 1
         if (overall_avg != 0) {
@@ -265,7 +253,7 @@ pub const Population = struct {
         // precision checking
         var total_expected: i64 = 0;
         for (self.species.items) |sp| {
-            var offspring_count = try sp.countOffspring(skim);
+            const offspring_count = try sp.countOffspring(skim);
             sp.expected_offspring = offspring_count.expected;
             skim = offspring_count.skim;
             total_expected += sp.expected_offspring;
@@ -305,31 +293,31 @@ pub const Population = struct {
             }
         }
         // Remove stagnated species which can not produce any offspring
-        var species_to_keep = std.ArrayList(*Species).init(allocator);
+        var species_to_keep: std.ArrayList(*Species) = .empty;
         for (self.species.items) |sp| {
             if (sp.expected_offspring > 0) {
-                try species_to_keep.append(sp);
+                try species_to_keep.append(allocator, sp);
             } else {
                 // TODO: ensure this frees memory of extinct species
-                var new_orgs = std.ArrayList(*Organism).init(allocator);
+                var new_orgs: std.ArrayList(*Organism) = .empty;
                 for (self.organisms.items) |o| {
                     if (o.species.id != sp.id) {
-                        try new_orgs.append(o);
+                        try new_orgs.append(allocator, o);
                     }
                 }
-                sp.deinit();
-                self.organisms.deinit();
+                sp.deinit(allocator);
+                self.organisms.deinit(allocator);
                 self.organisms = new_orgs;
             }
         }
-        self.species.deinit();
+        self.species.deinit(allocator);
         self.species = species_to_keep;
     }
 
     /// When Population stagnation is detected, delta coding will be performed in attempt to fix this.
     pub fn deltaCoding(self: *Population, sorted_species: []*Species, opts: *Options) void {
         self.epoch_highest_last_changed = 0;
-        var half_pop = opts.pop_size / 2;
+        const half_pop = opts.pop_size / 2;
 
         var curr_species = sorted_species[0];
         if (sorted_species.len > 1) {
@@ -358,7 +346,7 @@ pub const Population = struct {
 
     /// The system can take expected offspring away from an inferior Species and give them to a superior
     /// Species depending on the system parameter `babies_stolen` (when `babies_stolen` > 0).
-    pub fn giveBabiesToTheBest(_: *Population, rand: std.rand.Random, sorted_species: []*Species, opts: *Options) !void {
+    pub fn giveBabiesToTheBest(rand: std.Random, sorted_species: []*Species, opts: *Options) !void {
         // Babies taken from the bad species and given to the champs
         var stolen_babies: usize = 0;
 
@@ -383,7 +371,7 @@ pub const Population = struct {
         // offspring for cloning or mutant cloning.
         // Determine the exact number that will be given to the top three.
         // They will get, in order, 1/5 1/5 and 1/10 of the stolen babies
-        var stolen_blocks = [3]usize{ opts.babies_stolen / 5, opts.babies_stolen / 5, opts.babies_stolen / 10 };
+        const stolen_blocks = [3]usize{ opts.babies_stolen / 5, opts.babies_stolen / 5, opts.babies_stolen / 10 };
         var block_idx: usize = 0;
         for (sorted_species) |curr_species| {
             if (curr_species.lastImproved() > opts.dropoff_age) {
@@ -427,16 +415,16 @@ pub const Population = struct {
 
     // Purge all Organisms marked to be eliminated from this Population.
     pub fn purgeOrganisms(self: *Population, allocator: std.mem.Allocator) !void {
-        var org_to_keep = std.ArrayList(*Organism).init(allocator);
+        var org_to_keep: std.ArrayList(*Organism) = .empty;
         for (self.organisms.items) |org| {
             if (org.to_eliminate) {
                 // Remove the organism from its Species
                 try org.species.removeOrganism(allocator, org);
             } else {
-                try org_to_keep.append(org);
+                try org_to_keep.append(allocator, org);
             }
         }
-        self.organisms.deinit();
+        self.organisms.deinit(allocator);
         self.organisms = org_to_keep;
     }
 
@@ -447,15 +435,15 @@ pub const Population = struct {
             try org.species.removeOrganism(allocator, org);
         }
 
-        self.organisms.deinit();
-        self.organisms = std.ArrayList(*Organism).init(allocator);
+        self.organisms.deinit(allocator);
+        self.organisms = .empty;
     }
 
     /// Removes all empty Species and age the ones that survive.
     /// As this happens, create the master Organism list for the new Generation.
     pub fn purgeOrAgeSpecies(self: *Population, allocator: std.mem.Allocator) !void {
         var org_count: usize = 0;
-        var species_to_keep = std.ArrayList(*Species).init(allocator);
+        var species_to_keep: std.ArrayList(*Species) = .empty;
         for (self.species.items) |curr_species| {
             if (curr_species.organisms.items.len > 0) {
                 // Age surviving Species
@@ -467,29 +455,29 @@ pub const Population = struct {
                 // Rebuild master Organism list of population: NUMBER THEM as they are added to the list
                 for (curr_species.organisms.items) |org| {
                     org.genotype.id = @as(i64, @intCast(org_count));
-                    try self.organisms.append(org);
+                    try self.organisms.append(allocator, org);
                     org_count += 1;
                 }
                 // keep this species
-                try species_to_keep.append(curr_species);
+                try species_to_keep.append(allocator, curr_species);
             } else {
                 // free the species
-                curr_species.deinit();
+                curr_species.deinit(allocator);
             }
         }
         // Keep only survived species
-        self.species.deinit();
+        self.species.deinit(allocator);
         self.species = species_to_keep;
     }
 };
 
 test "Population init random" {
-    var allocator = std.testing.allocator;
-    var in: usize = 3;
-    var out: usize = 2;
-    var nmax: usize = 5;
-    var link_prob: f64 = 0.5;
-    var prng = std.rand.DefaultPrng.init(42);
+    const allocator = std.testing.allocator;
+    const in: usize = 3;
+    const out: usize = 2;
+    const nmax: usize = 5;
+    const link_prob: f64 = 0.5;
+    var prng = std.Random.DefaultPrng.init(42);
     const rand = prng.random();
     // configuration
     var options = Options{
@@ -497,11 +485,11 @@ test "Population init random" {
         .pop_size = 10,
     };
     var pop = try Population.initRandom(allocator, rand, in, out, nmax, false, link_prob, &options);
-    defer pop.deinit();
+    defer pop.deinit(allocator);
 
-    try std.testing.expect(pop.organisms.items.len == options.pop_size);
-    try std.testing.expect(pop.next_node_id.loadUnchecked() == 11);
-    try std.testing.expect(pop.next_innov_number.loadUnchecked() == 101);
+    try std.testing.expectEqual(pop.organisms.items.len, options.pop_size);
+    try std.testing.expectEqual(@as(i64, 11), pop.next_node_id.load(.unordered));
+    try std.testing.expectEqual(@as(i64, 101), pop.next_innov_number.load(.unordered));
     try std.testing.expect(pop.species.items.len > 0);
 
     for (pop.organisms.items) |org| {
@@ -513,15 +501,15 @@ test "Population init random" {
 }
 
 test "Population init" {
-    var allocator = std.testing.allocator;
+    const allocator = std.testing.allocator;
 
-    var in: i64 = 3;
-    var out: i64 = 2;
-    var nmax: i64 = 5;
-    var n: i64 = 3;
-    var link_prob: f64 = 0.5;
+    const in: i64 = 3;
+    const out: i64 = 2;
+    const nmax: i64 = 5;
+    const n: i64 = 3;
+    const link_prob: f64 = 0.5;
 
-    var prng = std.rand.DefaultPrng.init(42);
+    var prng = std.Random.DefaultPrng.init(42);
     const rand = prng.random();
 
     // configuration
@@ -531,15 +519,15 @@ test "Population init" {
     };
 
     var gen = try Genome.initRand(allocator, rand, 1, in, out, n, nmax, false, link_prob);
-    defer gen.deinit();
+    defer gen.deinit(allocator);
     var pop = try Population.init(allocator, rand, gen, &options);
-    defer pop.deinit();
+    defer pop.deinit(allocator);
 
-    try std.testing.expect(pop.organisms.items.len == options.pop_size);
-    var last_node_id = try gen.getLastNodeId();
-    try std.testing.expect(last_node_id + 1 == pop.next_node_id.loadUnchecked());
+    try std.testing.expectEqual(options.pop_size, pop.organisms.items.len);
+    const last_node_id = try gen.getLastNodeId();
+    try std.testing.expectEqual(last_node_id + 1, pop.next_node_id.load(.unordered));
 
-    var next_gene_innov_num = try gen.getNextGeneInnovNum();
-    try std.testing.expect(next_gene_innov_num - 1 == pop.next_innov_number.loadUnchecked());
-    try std.testing.expect(pop.species.items.len == 1);
+    const next_gene_innov_num = try gen.getNextGeneInnovNum();
+    try std.testing.expectEqual(next_gene_innov_num - 1, pop.next_innov_number.load(.unordered));
+    try std.testing.expectEqual(@as(usize, 1), pop.species.items.len);
 }

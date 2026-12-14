@@ -97,44 +97,44 @@
     {
       "id": 1,
       "trait_id": null,
-      "neuron_type": "BiasNeuron",
-      "activation": "NullActivation"
+      "neuron_type": "bias",
+      "activation": "null"
     },
     {
       "id": 2,
       "trait_id": null,
-      "neuron_type": "InputNeuron",
-      "activation": "NullActivation"
+      "neuron_type": "input",
+      "activation": "null"
     },
     {
       "id": 3,
       "trait_id": null,
-      "neuron_type": "InputNeuron",
-      "activation": "NullActivation"
+      "neuron_type": "input",
+      "activation": "null"
     },
     {
       "id": 4,
       "trait_id": null,
-      "neuron_type": "InputNeuron",
-      "activation": "NullActivation"
+      "neuron_type": "input",
+      "activation": "null"
     },
     {
       "id": 5,
       "trait_id": null,
-      "neuron_type": "InputNeuron",
-      "activation": "NullActivation"
+      "neuron_type": "input",
+      "activation": "null"
     },
     {
       "id": 6,
       "trait_id": null,
-      "neuron_type": "OutputNeuron",
-      "activation": "LinearActivation"
+      "neuron_type": "output",
+      "activation": "linear"
     },
     {
       "id": 7,
       "trait_id": null,
-      "neuron_type": "HiddenNeuron",
-      "activation": "SineActivation"
+      "neuron_type": "hidden",
+      "activation": "sine"
     }
   ],
   "genes": [

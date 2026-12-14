@@ -1,14 +1,21 @@
 .{
-    .name = "Retina-example",
-    .version = "0.0.1",
+    .name = .retina_example,
+    .version = "0.0.2",
+    .fingerprint = 0x3e0371fbcc93f86f,
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .zigNEAT = .{
-            .url = "https://github.com/cryptodeal/zig-NEAT/archive/3a445aec453961abdfe0a4dc31d998eb38800cf5.tar.gz",
-            .hash = "1220fece1bfc73a46bc920cbb5def18b1999af8c1f77b478d14cb4700152d7d62181",
+            .path = "../../",
         },
         .args = .{
-            .url = "https://github.com/MasterQ32/zig-args/archive/bb2eced8ddf28114b3a1ff761c2d80b90b1a61e2.tar.gz",
-            .hash = "12208556082c280af264ca2a174fd04fc7a35f865bfe59e2c61f4a977bf7a65063e4",
+            .url = "git+https://github.com/ikskuh/zig-args?ref=master#ad3c89ecdb2979b8b5d52b43b78e79bf51293235",
+            .hash = "args-0.0.0-CiLiqmHiAABlN6icC9sZHdp8HVplOXDxuUNz2VUY_K2X",
         },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "data",
     },
 }
