@@ -31,10 +31,10 @@
   "babies_stolen": 0,
   "num_runs": 100,
   "num_generations": 100,
-  "epoch_executor_type": "EpochExecutorTypeSequential",
-  "gen_compat_method": "GenomeCompatibilityMethodFast",
+  "epoch_executor_type": "sequential",
+  "gen_compat_method": "fast",
   "node_activators": [
-    "SigmoidSteepenedActivation"
+    "sigmoid_steepened"
   ],
   "node_activators_prob": [
     1.0e+00

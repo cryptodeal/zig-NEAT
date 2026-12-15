@@ -1,10 +1,21 @@
 .{
-    .name = "Cart2Pole-example",
-    .version = "0.0.1",
+    .name = .cart2pole,
+    .version = "0.0.2",
+    .fingerprint = 0x7327f124d498b477,
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .zigNEAT = .{
-            .url = "https://github.com/cryptodeal/zig-NEAT/archive/3a445aec453961abdfe0a4dc31d998eb38800cf5.tar.gz",
-            .hash = "1220fece1bfc73a46bc920cbb5def18b1999af8c1f77b478d14cb4700152d7d62181",
+            .path = "../../",
         },
+        .args = .{
+            .url = "git+https://github.com/ikskuh/zig-args?ref=master#ad3c89ecdb2979b8b5d52b43b78e79bf51293235",
+            .hash = "args-0.0.0-CiLiqmHiAABlN6icC9sZHdp8HVplOXDxuUNz2VUY_K2X",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "data",
     },
 }

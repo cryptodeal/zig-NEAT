@@ -1,9 +1,9 @@
 const std = @import("std");
-const net_math = @import("../math/activations.zig");
-const net = @import("network.zig");
 
-const buildNetwork = net.buildNetwork;
-const buildModularNetwork = net.buildModularNetwork;
+const NodeActivationType = @import("../math/activations.zig").NodeActivationType;
+
+const buildNetwork = @import("network.zig").buildNetwork;
+const buildModularNetwork = @import("network.zig").buildModularNetwork;
 
 /// FastNetworkLink The connection descriptor for fast network.
 pub const FastNetworkLink = struct {
@@ -15,15 +15,11 @@ pub const FastNetworkLink = struct {
     weight: f64 = 0,
     /// The signal relayed by this link.
     signal: f64 = 0,
-    /// Holds reference to underlying allocator, which is used to
-    /// free memory when `deinit` is called.
-    allocator: std.mem.Allocator,
 
     /// Intializes a new FastNetworkLink.
     pub fn init(allocator: std.mem.Allocator, source: usize, target: usize, weight: f64) !*FastNetworkLink {
-        var self = try allocator.create(FastNetworkLink);
+        const self = try allocator.create(FastNetworkLink);
         self.* = .{
-            .allocator = allocator,
             .source_idx = source,
             .target_idx = target,
             .weight = weight,
@@ -32,28 +28,24 @@ pub const FastNetworkLink = struct {
     }
 
     /// Frees all associated memory.
-    pub fn deinit(self: *FastNetworkLink) void {
-        self.allocator.destroy(self);
+    pub fn deinit(self: *FastNetworkLink, allocator: std.mem.Allocator) void {
+        allocator.destroy(self);
     }
 };
 
 /// FastControlNode The module relay (control node) descriptor for fast network.
 pub const FastControlNode = struct {
     // The activation function for control node.
-    activation_type: net_math.NodeActivationType,
+    activation_type: NodeActivationType,
     // The indices of input nodes.
     input_idxs: []usize,
     // The indices of output nodes.
     output_idxs: []usize,
-    /// Holds reference to underlying allocator, which is used to
-    /// free memory when `deinit` is called.
-    allocator: std.mem.Allocator,
 
     /// Initializes a new FastControlNode.
-    pub fn init(allocator: std.mem.Allocator, inputs: []usize, outputs: []usize, activation: net_math.NodeActivationType) !*FastControlNode {
-        var self = try allocator.create(FastControlNode);
+    pub fn init(allocator: std.mem.Allocator, inputs: []usize, outputs: []usize, activation: NodeActivationType) !*FastControlNode {
+        const self = try allocator.create(FastControlNode);
         self.* = .{
-            .allocator = allocator,
             .input_idxs = inputs,
             .output_idxs = outputs,
             .activation_type = activation,
@@ -62,19 +54,15 @@ pub const FastControlNode = struct {
     }
 
     /// Frees all associated memory.
-    pub fn deinit(self: *FastControlNode) void {
-        self.allocator.free(self.input_idxs);
-        self.allocator.free(self.output_idxs);
-        self.allocator.destroy(self);
+    pub fn deinit(self: *FastControlNode, allocator: std.mem.Allocator) void {
+        allocator.free(self.input_idxs);
+        allocator.free(self.output_idxs);
+        allocator.destroy(self);
     }
 };
 
 /// FastModularNetworkSolver is the network solver implementation to be used for large neural networks simulation.
 pub const FastModularNetworkSolver = struct {
-    /// Holds reference to underlying allocator, which is used to
-    /// free memory when `deinit` is called.
-    allocator: std.mem.Allocator,
-
     /// The network's id.
     id: i64 = undefined,
     /// The network's name.
@@ -86,7 +74,7 @@ pub const FastModularNetworkSolver = struct {
 
     /// The activation functions per neuron, must be ordered same as `neuron_signals`
     /// has undefined entries for neurons that are inputs/outputs of module
-    activation_functions: []net_math.NodeActivationType,
+    activation_functions: []NodeActivationType,
     // The bias values associated with neurons.
     bias_list: ?[]f64,
     /// The control nodes relaying between network modules.
@@ -120,7 +108,7 @@ pub const FastModularNetworkSolver = struct {
     adjacent_matrix: [][]f64,
 
     /// Initializes a new FastModularNetworkSolver.
-    pub fn init(allocator: std.mem.Allocator, bias_neuron_count: usize, input_neuron_count: usize, output_neuron_count: usize, total_neuron_count: usize, activation_fns: []net_math.NodeActivationType, cxns: []*FastNetworkLink, bias_list: ?[]f64, modules: ?[]*FastControlNode) !*FastModularNetworkSolver {
+    pub fn init(allocator: std.mem.Allocator, bias_neuron_count: usize, input_neuron_count: usize, output_neuron_count: usize, total_neuron_count: usize, activation_fns: []NodeActivationType, cxns: []*FastNetworkLink, bias_list: ?[]f64, modules: ?[]*FastControlNode) !*FastModularNetworkSolver {
         // Allocate the arrays that store the states at different points in the neural network.
         // The neuron signals are initialised to 0 by default. Only bias nodes need setting to 1.
         var neuron_signals = try allocator.alloc(f64, total_neuron_count);
@@ -144,14 +132,13 @@ pub const FastModularNetworkSolver = struct {
             activated[i] = false;
             in_activation[i] = false;
             last_activation[i] = 0;
-            adjacent_list[i] = std.ArrayList(usize).init(allocator);
-            reverse_adjacent_list[i] = std.ArrayList(usize).init(allocator);
+            adjacent_list[i] = .empty;
+            reverse_adjacent_list[i] = .empty;
             adjacent_matrix[i] = try allocator.alloc(f64, total_neuron_count);
         }
 
         var self = try allocator.create(FastModularNetworkSolver);
         self.* = .{
-            .allocator = allocator,
             .bias_neuron_count = bias_neuron_count,
             .input_neuron_count = input_neuron_count,
             .sensor_neuron_count = bias_neuron_count + input_neuron_count,
@@ -172,13 +159,13 @@ pub const FastModularNetworkSolver = struct {
         };
 
         for (cxns, 0..) |c, idx| {
-            var crs = c.source_idx;
-            var crt = c.target_idx;
+            const crs = c.source_idx;
+            const crt = c.target_idx;
 
             // holds outgoing nodes
-            try self.adjacent_list[crs].append(crt);
+            try self.adjacent_list[crs].append(allocator, crt);
             // holds incoming nodes
-            try self.reverse_adjacent_list[crt].append(crs);
+            try self.reverse_adjacent_list[crt].append(allocator, crs);
             // holds link weight
             self.adjacent_matrix[crs][crt] = cxns[idx].weight;
         }
@@ -187,42 +174,41 @@ pub const FastModularNetworkSolver = struct {
     }
 
     /// Frees all associated memory.
-    pub fn deinit(self: *FastModularNetworkSolver) void {
-        self.allocator.free(self.neuron_signals);
-        self.allocator.free(self.neuron_signals_processing);
-        self.allocator.free(self.activated);
-        self.allocator.free(self.in_activation);
-        self.allocator.free(self.last_activation);
+    pub fn deinit(self: *FastModularNetworkSolver, allocator: std.mem.Allocator) void {
+        allocator.free(self.neuron_signals);
+        allocator.free(self.neuron_signals_processing);
+        allocator.free(self.activated);
+        allocator.free(self.in_activation);
+        allocator.free(self.last_activation);
         // free adjacency list
-        for (self.adjacent_list) |v| v.deinit();
-        self.allocator.free(self.adjacent_list);
+        for (self.adjacent_list) |*v| v.deinit(allocator);
+        allocator.free(self.adjacent_list);
         // free reverse adjacency list
-        for (self.reverse_adjacent_list) |v| v.deinit();
-        self.allocator.free(self.reverse_adjacent_list);
+        for (self.reverse_adjacent_list) |*v| v.deinit(allocator);
+        allocator.free(self.reverse_adjacent_list);
         // free adjacency matrix
-        for (self.adjacent_matrix) |v| self.allocator.free(v);
-        self.allocator.free(self.adjacent_matrix);
+        for (self.adjacent_matrix) |v| allocator.free(v);
+        allocator.free(self.adjacent_matrix);
         // free activation fns
-        self.allocator.free(self.activation_functions);
+        allocator.free(self.activation_functions);
         // free cxn list
-        for (self.cxns) |c| c.deinit();
-        self.allocator.free(self.cxns);
+        for (self.cxns) |c| c.deinit(allocator);
+        allocator.free(self.cxns);
         // free bias list
-        if (self.bias_list != null) {
-            self.allocator.free(self.bias_list.?);
-        }
+        if (self.bias_list) |bias_list| allocator.free(bias_list);
+
         // free control nodes
-        if (self.modules != null) {
-            for (self.modules.?) |m| m.deinit();
-            self.allocator.free(self.modules.?);
+        if (self.modules) |modules| {
+            for (modules) |m| m.deinit(allocator);
+            allocator.free(modules);
         }
-        self.allocator.destroy(self);
+        allocator.destroy(self);
     }
 
     /// Propagates activation wave through all network nodes provided number of steps in forward direction.
     /// Returns true if activation wave passed from all inputs to the outputs.
     pub fn forwardSteps(self: *FastModularNetworkSolver, allocator: std.mem.Allocator, steps: usize) !bool {
-        var res: bool = undefined;
+        var res = false;
         var i: usize = 0;
         while (i < steps) : (i += 1) {
             res = try self.forwardStep(allocator, 0);
@@ -233,9 +219,9 @@ pub const FastModularNetworkSolver = struct {
     /// Propagates activation wave through all network nodes provided number of steps by recursion from output nodes
     /// Returns true if activation wave passed from all inputs to the outputs. This method is preferred method
     /// of network activation when number of forward steps can not be easy calculated and no network modules are set.
-    pub fn recursiveSteps(self: *FastModularNetworkSolver) !bool {
+    pub fn recursiveSteps(self: *FastModularNetworkSolver, _: std.mem.Allocator) !bool {
         if (self.modules != null and self.modules.?.len > 0) {
-            std.debug.print("recursive activation can not be used for network with defined modules", .{});
+            std.log.debug("recursive activation can not be used for network with defined modules\n", .{});
             return error.FailedRecursiveStep;
         }
 
@@ -258,7 +244,7 @@ pub const FastModularNetworkSolver = struct {
             // TODO: below function call is not implemented
             res = try self.recursiveActivateNode(index);
             if (!res) {
-                std.debug.print("failed to recursively activate the output neuron at {d}", .{index});
+                std.log.debug("failed to recursively activate the output neuron at {d}\n", .{index});
                 return error.FailedRecursiveStep;
             }
         }
@@ -284,7 +270,7 @@ pub const FastModularNetworkSolver = struct {
         var i: usize = 0;
 
         while (i < self.reverse_adjacent_list[current_node].items.len) : (i += 1) {
-            var current_adj_node: usize = self.reverse_adjacent_list[current_node].items[i];
+            const current_adj_node: usize = self.reverse_adjacent_list[current_node].items[i];
             // if node in calculation, reached cycle/recurrent cxn
             // use prev activation value
             if (self.in_activation[current_adj_node]) {
@@ -295,7 +281,7 @@ pub const FastModularNetworkSolver = struct {
                 if (!self.activated[current_adj_node]) {
                     const res = try self.recursiveActivateNode(current_adj_node);
                     if (!res) {
-                        std.debug.print("failed to recursively activate neuron at {d}", .{current_adj_node});
+                        std.log.debug("failed to recursively activate neuron at {d}\n", .{current_adj_node});
                         return false;
                     }
                 }
@@ -311,7 +297,7 @@ pub const FastModularNetworkSolver = struct {
         self.in_activation[current_node] = false;
 
         // set signal now that activation is complete
-        self.neuron_signals[current_node] = try net_math.NodeActivationType.activateByType(self.neuron_signals_processing[current_node], null, self.activation_functions[current_node]);
+        self.neuron_signals[current_node] = try NodeActivationType.activateByType(self.neuron_signals_processing[current_node], null, self.activation_functions[current_node]);
         return true;
     }
 
@@ -347,19 +333,21 @@ pub const FastModularNetworkSolver = struct {
                 // append BIAS value if need be
                 signal += self.bias_list.?[i];
             }
-            self.neuron_signals_processing[i] = try net_math.NodeActivationType.activateByType(signal, undefined, self.activation_functions[i]);
+            self.neuron_signals_processing[i] = try NodeActivationType.activateByType(signal, null, self.activation_functions[i]);
         }
 
         // pass signals through each module (activation function with more than one input or output)
-        for (self.modules.?) |module| {
-            var inputs = try allocator.alloc(f64, module.input_idxs.len);
-            defer allocator.free(inputs);
-            for (module.input_idxs, 0..) |inIndex, idx| {
-                inputs[idx] = self.neuron_signals_processing[inIndex];
-            }
-            var outputs = try net_math.NodeActivationType.activateModuleByType(inputs, undefined, module.activation_type);
-            for (module.output_idxs, 0..) |outIndex, idx| {
-                self.neuron_signals_processing[outIndex] = outputs[idx];
+        if (self.modules) |modules| {
+            for (modules) |module| {
+                var inputs = try allocator.alloc(f64, module.input_idxs.len);
+                defer allocator.free(inputs);
+                for (module.input_idxs, 0..) |inIndex, idx| {
+                    inputs[idx] = self.neuron_signals_processing[inIndex];
+                }
+                const outputs = try NodeActivationType.activateModuleByType(inputs, null, module.activation_type);
+                for (module.output_idxs, 0..) |outIndex, idx| {
+                    self.neuron_signals_processing[outIndex] = outputs[idx];
+                }
             }
         }
 
@@ -375,7 +363,7 @@ pub const FastModularNetworkSolver = struct {
             var idx: usize = self.sensor_neuron_count;
             while (idx < self.total_neuron_count) : (idx += 1) {
                 // check if any location in the network has changed by more than a small amount
-                is_relaxed = is_relaxed and !(@fabs(self.neuron_signals[idx] - self.neuron_signals_processing[idx]) > max_allowed_signal_delta);
+                is_relaxed = is_relaxed and !(@abs(self.neuron_signals[idx] - self.neuron_signals_processing[idx]) > max_allowed_signal_delta);
                 self.neuron_signals[idx] = self.neuron_signals_processing[idx];
                 self.neuron_signals_processing[idx] = 0;
             }
@@ -389,7 +377,7 @@ pub const FastModularNetworkSolver = struct {
     pub fn flush(self: *FastModularNetworkSolver) !bool {
         var i: usize = self.bias_neuron_count;
         while (i < self.total_neuron_count) : (i += 1) {
-            self.neuron_signals[i] = 0.0;
+            self.neuron_signals[i] = 0;
         }
         return true;
     }
@@ -403,7 +391,7 @@ pub const FastModularNetworkSolver = struct {
                 self.neuron_signals[self.bias_neuron_count + i] = inputs[i];
             }
         } else {
-            std.debug.print("the sensors array size is unsupported by network solver\n", .{});
+            std.log.debug("the sensors array size is unsupported by network solver\n", .{});
             return error.ErrNetUnsupportedSensorsArraySize;
         }
     }
@@ -411,7 +399,7 @@ pub const FastModularNetworkSolver = struct {
     /// Read output values from the output nodes of the network.
     pub fn readOutputs(self: *FastModularNetworkSolver, allocator: std.mem.Allocator) ![]f64 {
         // decouple & return
-        var outs = try allocator.alloc(f64, self.output_neuron_count);
+        const outs = try allocator.alloc(f64, self.output_neuron_count);
         @memcpy(outs, self.neuron_signals[self.sensor_neuron_count .. self.sensor_neuron_count + self.output_neuron_count]);
         return outs;
     }
@@ -443,8 +431,16 @@ pub const FastModularNetworkSolver = struct {
     }
 
     /// Formats FastModularNetworkSolver for printing to writer.
-    pub fn format(value: FastModularNetworkSolver, comptime _: []const u8, _: std.fmt.FormatOptions, writer: anytype) !void {
-        try writer.print("FastModularNetwork, id: {d}, name: [{s}], neurons: {d},\n\tinputs: {d},\tbias: {d},\toutputs: {d},\t hidden: {d}", .{ value.id, value.name, value.total_neuron_count, value.input_neuron_count, value.bias_neuron_count, value.output_neuron_count, (value.total_neuron_count - value.sensor_neuron_count - value.output_neuron_count) });
+    pub fn format(self: FastModularNetworkSolver, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        try writer.print("FastModularNetwork, id: {d}, name: [{s}], neurons: {d},\n\tinputs: {d},\tbias: {d},\toutputs: {d},\t hidden: {d}", .{
+            self.id,
+            self.name,
+            self.total_neuron_count,
+            self.input_neuron_count,
+            self.bias_neuron_count,
+            self.output_neuron_count,
+            (self.total_neuron_count - self.sensor_neuron_count - self.output_neuron_count),
+        });
     }
 };
 
@@ -462,10 +458,10 @@ fn countActiveSignals(impl: *FastModularNetworkSolver) usize {
 test "FastModularNetworkSolver load sensors" {
     const allocator = std.testing.allocator;
     var n = try buildNetwork(allocator);
-    defer n.deinit();
+    defer n.deinit(allocator);
 
     var fmm = try n.fastNetworkSolver(allocator);
-    defer fmm.deinit();
+    defer fmm.deinit(allocator);
 
     // test normal
     var d1 = [_]f64{ 0.5, 1.1 };
@@ -481,13 +477,15 @@ test "FastModularNetworkSolver load sensors" {
 
 test "FastModularNetworkSolver recursive steps" {
     const allocator = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(std.testing.random_seed);
+    const rand = prng.random();
     var n = try buildNetwork(allocator);
-    defer n.deinit();
+    defer n.deinit(allocator);
 
     // Create network solver
     var d1 = [_]f64{ 0.5, 1.1 };
     var fmm = try n.fastNetworkSolver(allocator);
-    defer fmm.deinit();
+    defer fmm.deinit(allocator);
     var erred = false;
     fmm.loadSensors(&d1) catch {
         erred = true;
@@ -498,59 +496,61 @@ test "FastModularNetworkSolver recursive steps" {
     var d2 = [_]f64{ 0.5, 1.1, 1 }; // BIAS is third value
     n.loadSensors(&d2);
 
-    var depth = n.maxActivationDepth() catch blk: {
+    const depth = n.maxActivationDepth(allocator, rand) catch blk: {
         erred = true;
         break :blk -1;
     };
     try std.testing.expect(!erred);
 
-    std.debug.print("depth: {d}\n", .{depth});
+    // std.log.debug("depth: {d}\n", .{depth});
     // TODO: log network activation path
 
-    var res = try n.forwardSteps(depth);
+    var res = try n.forwardSteps(allocator, depth);
     try std.testing.expect(res);
 
     // Do recursive activation of the Fast Network Solver
-    res = try fmm.recursiveSteps();
+    res = try fmm.recursiveSteps(allocator);
     try std.testing.expect(res);
 
     // Compare activations of objective network and Fast Network Solver
-    var fmm_outputs = try fmm.readOutputs(allocator);
+    const fmm_outputs = try fmm.readOutputs(allocator);
     defer allocator.free(fmm_outputs);
-    try std.testing.expect(fmm_outputs.len == n.outputs.len);
+    try std.testing.expectEqual(n.outputs.len, fmm_outputs.len);
     for (fmm_outputs, 0..) |out, i| {
-        try std.testing.expect(out == n.outputs[i].activation);
+        try std.testing.expectEqual(n.outputs[i].activation, out);
     }
 }
 
 test "FastModularNetworkSolver forward steps" {
     const allocator = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(42);
+    const rand = prng.random();
     var n = try buildModularNetwork(allocator);
-    defer n.deinit();
+    defer n.deinit(allocator);
 
     // create network solver
     var d1 = [_]f64{ 1, 2 }; // bias inherent
     var fmm = try n.fastNetworkSolver(allocator);
-    defer fmm.deinit();
+    defer fmm.deinit(allocator);
     var erred = false;
     fmm.loadSensors(&d1) catch {
         erred = true;
     };
     try std.testing.expect(!erred);
 
-    var depth = n.maxActivationDepth() catch blk: {
+    const depth = n.maxActivationDepth(allocator, rand) catch blk: {
         erred = true;
         break :blk -1;
     };
     try std.testing.expect(!erred);
 
-    std.debug.print("depth: {d}\n", .{depth});
+    // std.log.debug("depth: {d}\n", .{depth});
     // TODO: log network activation path
 
     // activate objective network
     var d2 = [_]f64{ 1, 2, 1 }; // bias is third value
     n.loadSensors(&d2);
-    var res = try n.forwardSteps(depth);
+    var res = try n.forwardSteps(allocator, depth);
     try std.testing.expect(res);
 
     // do forward steps through the solver and test results
@@ -558,42 +558,44 @@ test "FastModularNetworkSolver forward steps" {
     try std.testing.expect(res);
 
     // check results by comparing activations of objective network and fast network solver
-    var fmm_outputs = try fmm.readOutputs(allocator);
+    const fmm_outputs = try fmm.readOutputs(allocator);
     defer allocator.free(fmm_outputs);
-    try std.testing.expect(fmm_outputs.len == n.outputs.len);
+    try std.testing.expectEqual(n.outputs.len, fmm_outputs.len);
     for (fmm_outputs, 0..) |out, i| {
-        try std.testing.expect(out == n.outputs[i].activation);
+        try std.testing.expectEqual(n.outputs[i].activation, out);
     }
 }
 
 test "FastModularNetworkSolver relax" {
     const allocator = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(std.testing.random_seed);
+    const rand = prng.random();
     var n = try buildModularNetwork(allocator);
-    defer n.deinit();
+    defer n.deinit(allocator);
 
     // create network solver
     var d1 = [_]f64{ 1.5, 2 }; // bias inherent
     var fmm = try n.fastNetworkSolver(allocator);
-    defer fmm.deinit();
+    defer fmm.deinit(allocator);
     var erred = false;
     fmm.loadSensors(&d1) catch {
         erred = true;
     };
     try std.testing.expect(!erred);
 
-    var depth = n.maxActivationDepth() catch blk: {
+    const depth = n.maxActivationDepth(allocator, rand) catch blk: {
         erred = true;
         break :blk -1;
     };
     try std.testing.expect(!erred);
 
-    std.debug.print("depth: {d}\n", .{depth});
+    // std.log.debug("depth: {d}\n", .{depth});
     // TODO: log network activation path
 
     var d2 = [_]f64{ 1.5, 2, 1 }; // bias is third value
     n.loadSensors(&d2);
 
-    var res = try n.forwardSteps(depth);
+    var res = try n.forwardSteps(allocator, depth);
     try std.testing.expect(res);
 
     // relax fast network solver
@@ -605,57 +607,85 @@ test "FastModularNetworkSolver relax" {
     try std.testing.expect(res);
 
     // check results by comparing activations of objective network and fast network solver
-    var fmm_outputs = try fmm.readOutputs(allocator);
+    const fmm_outputs = try fmm.readOutputs(allocator);
     defer allocator.free(fmm_outputs);
     for (fmm_outputs, 0..) |out, i| {
-        try std.testing.expect(out == n.outputs[i].activation);
+        try std.testing.expectEqual(n.outputs[i].activation, out);
     }
 }
 
 test "FastModularNetworkSolver flush" {
     const allocator = std.testing.allocator;
     var n = try buildModularNetwork(allocator);
-    defer n.deinit();
+    defer n.deinit(allocator);
 
     // create network solver
     var d1 = [_]f64{ 1.5, 2 }; // bias inherent
     var fmm = try n.fastNetworkSolver(allocator);
-    defer fmm.deinit();
+    defer fmm.deinit(allocator);
     var erred = false;
     fmm.loadSensors(&d1) catch {
         erred = true;
     };
     try std.testing.expect(!erred);
 
-    var fmm_impl: *FastModularNetworkSolver = @ptrCast(@alignCast(fmm.ptr));
+    const fmm_impl: *FastModularNetworkSolver = @ptrCast(@alignCast(fmm.ptr));
     // test that network has active signals
     var active = countActiveSignals(fmm_impl);
     try std.testing.expect(active != 0);
 
     // flush and test
-    var res = try fmm.flush();
+    const res = try fmm.flush();
     try std.testing.expect(res);
 
     active = countActiveSignals(fmm_impl);
-    try std.testing.expect(active == 0);
+    try std.testing.expectEqual(@as(usize, 0), active);
 }
 
 test "FastModularNetworkSolver node count" {
     const allocator = std.testing.allocator;
     var n = try buildModularNetwork(allocator);
-    defer n.deinit();
+    defer n.deinit(allocator);
 
     var fmm = try n.fastNetworkSolver(allocator);
-    defer fmm.deinit();
-    try std.testing.expect(fmm.nodeCount() == 9);
+    defer fmm.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 9), fmm.nodeCount());
 }
 
 test "FastModularNetworkSolver link count" {
     const allocator = std.testing.allocator;
     var n = try buildModularNetwork(allocator);
-    defer n.deinit();
+    defer n.deinit(allocator);
 
     var fmm = try n.fastNetworkSolver(allocator);
-    defer fmm.deinit();
-    try std.testing.expect(fmm.linkCount() == 9);
+    defer fmm.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 9), fmm.linkCount());
+}
+
+// Regression test for audit bug #12: `forwardStep` unwrapped `modules` with `.?`, which
+// panicked for networks without modules. Also checks that zero forward steps returns false
+// instead of an undefined value.
+test "FastModularNetworkSolver without modules (regression #12)" {
+    const allocator = std.testing.allocator;
+    // 0 bias, 1 input (idx 0), 1 output (idx 1), single link 0 -> 1 with weight 2
+    const activation_fns = try allocator.alloc(NodeActivationType, 2);
+    activation_fns[0] = .null;
+    activation_fns[1] = .linear;
+    const cxns = try allocator.alloc(*FastNetworkLink, 1);
+    cxns[0] = try FastNetworkLink.init(allocator, 0, 1, 2.0);
+    var fmm = try FastModularNetworkSolver.init(allocator, 0, 1, 1, 2, activation_fns, cxns, null, null);
+    defer fmm.deinit(allocator);
+
+    try std.testing.expect(!(try fmm.forwardSteps(allocator, 0)));
+
+    var inputs = [_]f64{3.0};
+    try fmm.loadSensors(&inputs);
+    try std.testing.expect(try fmm.forwardSteps(allocator, 1));
+
+    const outs = try fmm.readOutputs(allocator);
+    defer allocator.free(outs);
+    try std.testing.expectApproxEqAbs(@as(f64, 6.0), outs[0], 1e-12);
+
+    // relax path (non-zero signal delta) must also work without modules
+    try std.testing.expect(try fmm.relax(allocator, 5, 0.01));
 }

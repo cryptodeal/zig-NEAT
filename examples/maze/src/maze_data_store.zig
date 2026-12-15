@@ -25,21 +25,19 @@ pub const AgentRecord = struct {
     /// The age of species to whom individual belongs at time of recording
     species_age: usize = undefined,
 
-    allocator: std.mem.Allocator,
-
     pub fn init(allocator: std.mem.Allocator) !*AgentRecord {
-        var self = try allocator.create(AgentRecord);
-        self.* = .{ .allocator = allocator };
+        const self = try allocator.create(AgentRecord);
+        self.* = .{};
         return self;
     }
 
-    pub fn deinit(self: *AgentRecord) void {
-        self.allocator.destroy(self);
+    pub fn deinit(self: *AgentRecord, allocator: std.mem.Allocator) void {
+        allocator.destroy(self);
     }
 };
 
 fn readIntLittleAny(stream: anytype, comptime T: type) !T {
-    const BiggerInt = std.meta.Int(@typeInfo(T).Int.signedness, 8 * @as(usize, ((@bitSizeOf(T) + 7)) / 8));
+    const BiggerInt = @Int(@typeInfo(T).int.signedness, 8 * @as(usize, ((@bitSizeOf(T) + 7)) / 8));
     return @as(T, @truncate(try stream.readIntLittle(BiggerInt)));
 }
 
@@ -50,83 +48,79 @@ pub const RecordStore = struct {
     /// list of the solver Agent's path points
     solver_path_points: std.ArrayList(*Point),
 
-    allocator: std.mem.Allocator,
-
     pub fn init(allocator: std.mem.Allocator) !*RecordStore {
         const self = try allocator.create(RecordStore);
         self.* = .{
-            .allocator = allocator,
-            .records = std.ArrayList(*AgentRecord).init(allocator),
-            .solver_path_points = std.ArrayList(*Point).init(allocator),
+            .records = .empty,
+            .solver_path_points = .empty,
         };
         return self;
     }
 
-    pub fn deinit(self: *RecordStore) void {
+    pub fn deinit(self: *RecordStore, allocator: std.mem.Allocator) void {
         for (self.records.items) |item| {
-            item.deinit();
+            item.deinit(allocator);
         }
-        self.records.deinit();
+        self.records.deinit(allocator);
         for (self.solver_path_points.items) |item| {
-            item.deinit();
+            item.deinit(allocator);
         }
-        self.solver_path_points.deinit();
-        self.allocator.destroy(self);
+        self.solver_path_points.deinit(allocator);
+        allocator.destroy(self);
     }
 
-    pub fn write(self: *RecordStore, writer: anytype) !void {
+    pub fn write(self: *RecordStore, writer: *std.Io.Writer) !void {
         // write records
-        try writer.writeIntLittle(u64, self.records.items.len);
+        try writer.writeInt(u64, self.records.items.len, .little);
         for (self.records.items) |item| {
-            try writer.writeIntLittle(u64, item.agent_id);
-            try writer.writeIntLittle(u64, @as(u64, @bitCast(item.x)));
-            try writer.writeIntLittle(u64, @as(u64, @bitCast(item.y)));
-            try writer.writeIntLittle(u64, @as(u64, @bitCast(item.fitness)));
+            try writer.writeInt(u64, item.agent_id, .little);
+            try writer.writeInt(u64, @bitCast(item.x), .little);
+            try writer.writeInt(u64, @bitCast(item.y), .little);
+            try writer.writeInt(u64, @bitCast(item.fitness), .little);
             try writer.writeByte(@intFromBool(item.got_exit));
-            try writer.writeIntLittle(u64, item.generation);
-            try writer.writeIntLittle(u64, @as(u64, @bitCast(item.novelty)));
-            try writer.writeIntLittle(u64, item.species_id);
-            try writer.writeIntLittle(u64, item.species_age);
+            try writer.writeInt(u64, item.generation, .little);
+            try writer.writeInt(u64, @bitCast(item.novelty), .little);
+            try writer.writeInt(u64, item.species_id, .little);
+            try writer.writeInt(u64, item.species_age, .little);
         }
         // write solver path points
-        try writer.writeIntLittle(u64, self.solver_path_points.items.len);
+        try writer.writeInt(u64, self.solver_path_points.items.len, .little);
         for (self.solver_path_points.items) |item| {
-            try writer.writeIntLittle(u64, @as(u64, @bitCast(item.x)));
-            try writer.writeIntLittle(u64, @as(u64, @bitCast(item.y)));
+            try writer.writeInt(u64, @bitCast(item.x), .little);
+            try writer.writeInt(u64, @bitCast(item.y), .little);
         }
     }
 
-    pub fn read(allocator: std.mem.Allocator, reader: anytype) !*RecordStore {
-        var new_store = try allocator.create(RecordStore);
+    pub fn read(allocator: std.mem.Allocator, reader: *std.Io.Reader) !*RecordStore {
+        const new_store = try allocator.create(RecordStore);
 
         // read AgentRecords into ArrayList
-        var records_len = std.math.cast(usize, try reader.readIntLittle(u64)) orelse return error.UnexpectedData;
-        var records = try std.ArrayList(*AgentRecord).initCapacity(allocator, records_len);
+        const records_len = std.mem.readInt(u64, &(try reader.take(@sizeOf(u64)))[0..@sizeOf(u64)].*, .little);
+        var records: std.ArrayList(*AgentRecord) = try .initCapacity(allocator, records_len);
         var i: usize = 0;
         while (i < records_len) : (i += 1) {
             var record = try AgentRecord.init(allocator);
-            record.agent_id = std.math.cast(usize, try reader.readIntLittle(u64)) orelse return error.UnexpectedData;
-            record.x = @as(f64, @bitCast(try reader.readIntLittle(u64)));
-            record.y = @as(f64, @bitCast(try reader.readIntLittle(u64)));
-            record.fitness = @as(f64, @bitCast(try reader.readIntLittle(u64)));
-            record.got_exit = (try reader.readByte()) != 0;
-            record.generation = std.math.cast(usize, try reader.readIntLittle(u64)) orelse return error.UnexpectedData;
-            record.novelty = @as(f64, @bitCast(try reader.readIntLittle(u64)));
-            record.species_id = std.math.cast(usize, try reader.readIntLittle(u64)) orelse return error.UnexpectedData;
-            record.species_age = std.math.cast(usize, try reader.readIntLittle(u64)) orelse return error.UnexpectedData;
+            record.agent_id = std.mem.readInt(u64, &(try reader.take(@sizeOf(u64)))[0..@sizeOf(u64)].*, .little);
+            record.x = @as(f64, @bitCast(std.mem.readInt(u64, &(try reader.take(@sizeOf(u64)))[0..@sizeOf(u64)].*, .little)));
+            record.y = @as(f64, @bitCast(std.mem.readInt(u64, &(try reader.take(@sizeOf(u64)))[0..@sizeOf(u64)].*, .little)));
+            record.fitness = @as(f64, @bitCast(std.mem.readInt(u64, &(try reader.take(@sizeOf(u64)))[0..@sizeOf(u64)].*, .little)));
+            record.got_exit = (try reader.take(1))[0] != 0;
+            record.generation = std.mem.readInt(u64, &(try reader.take(@sizeOf(u64)))[0..@sizeOf(u64)].*, .little);
+            record.novelty = @as(f64, @bitCast(std.mem.readInt(u64, &(try reader.take(@sizeOf(u64)))[0..@sizeOf(u64)].*, .little)));
+            record.species_id = std.mem.readInt(u64, &(try reader.take(@sizeOf(u64)))[0..@sizeOf(u64)].*, .little);
+            record.species_age = std.mem.readInt(u64, &(try reader.take(@sizeOf(u64)))[0..@sizeOf(u64)].*, .little);
             records.appendAssumeCapacity(record);
         }
-        var points_len = std.math.cast(usize, try reader.readIntLittle(u64)) orelse return error.UnexpectedData;
-        var solver_path_points = try std.ArrayList(*Point).initCapacity(allocator, points_len);
+        const points_len = std.mem.readInt(u64, &(try reader.take(@sizeOf(u64)))[0..@sizeOf(u64)].*, .little);
+        var solver_path_points: std.ArrayList(*Point) = try .initCapacity(allocator, points_len);
         i = 0;
         while (i < points_len) : (i += 1) {
-            var x = @as(f64, @bitCast(try reader.readIntLittle(u64)));
-            var y = @as(f64, @bitCast(try reader.readIntLittle(u64)));
-            var point = try Point.initCoords(allocator, x, y);
+            const x = @as(f64, @bitCast(std.mem.readInt(u64, &(try reader.take(@sizeOf(u64)))[0..@sizeOf(u64)].*, .little)));
+            const y = @as(f64, @bitCast(std.mem.readInt(u64, &(try reader.take(@sizeOf(u64)))[0..@sizeOf(u64)].*, .little)));
+            const point = try Point.initCoords(allocator, x, y);
             solver_path_points.appendAssumeCapacity(point);
         }
         new_store.* = .{
-            .allocator = allocator,
             .records = records,
             .solver_path_points = solver_path_points,
         };
@@ -134,11 +128,10 @@ pub const RecordStore = struct {
     }
 };
 
-// TODO: finish implementation and verify passes tests
 test "RecordStore write" {
-    var allocator = std.testing.allocator;
+    const allocator = std.testing.allocator;
     var rs = try RecordStore.init(allocator);
-    defer rs.deinit();
+    defer rs.deinit(allocator);
 
     var r1 = try AgentRecord.init(allocator);
     r1.agent_id = 0;
@@ -149,7 +142,7 @@ test "RecordStore write" {
     r1.novelty = 0;
     r1.species_id = 1;
     r1.species_age = 1;
-    try rs.records.append(r1);
+    try rs.records.append(allocator, r1);
 
     var r2 = try AgentRecord.init(allocator);
     r2.agent_id = 1;
@@ -160,7 +153,7 @@ test "RecordStore write" {
     r2.novelty = 0;
     r2.species_id = 1;
     r2.species_age = 1;
-    try rs.records.append(r2);
+    try rs.records.append(allocator, r2);
 
     var r3 = try AgentRecord.init(allocator);
     r3.agent_id = 2;
@@ -171,7 +164,7 @@ test "RecordStore write" {
     r3.novelty = 0;
     r3.species_id = 1;
     r3.species_age = 1;
-    try rs.records.append(r3);
+    try rs.records.append(allocator, r3);
 
     var r4 = try AgentRecord.init(allocator);
     r4.agent_id = 3;
@@ -182,32 +175,37 @@ test "RecordStore write" {
     r4.novelty = 0;
     r4.species_id = 1;
     r4.species_age = 1;
-    try rs.records.append(r4);
+    try rs.records.append(allocator, r4);
 
-    var pt1 = try Point.initCoords(allocator, 0, 1);
-    try rs.solver_path_points.append(pt1);
+    const pt1 = try Point.initCoords(allocator, 0, 1);
+    try rs.solver_path_points.append(allocator, pt1);
 
-    var pt2 = try Point.initCoords(allocator, 2, 3);
-    try rs.solver_path_points.append(pt2);
+    const pt2 = try Point.initCoords(allocator, 2, 3);
+    try rs.solver_path_points.append(allocator, pt2);
 
-    var pt3 = try Point.initCoords(allocator, 4, 5);
-    try rs.solver_path_points.append(pt3);
+    const pt3 = try Point.initCoords(allocator, 4, 5);
+    try rs.solver_path_points.append(allocator, pt3);
 
-    var og_bytes = std.ArrayList(u8).init(allocator);
-    defer og_bytes.deinit();
+    var og_bytes: std.ArrayList(u8) = .empty;
+    defer og_bytes.deinit(allocator);
 
     // write to arraylist
-    try rs.write(og_bytes.writer());
+
+    var aw: std.Io.Writer.Allocating = .fromArrayList(allocator, &og_bytes);
+    try rs.write(&aw.writer);
+    og_bytes = aw.toArrayList();
 
     // init RecordStore from binary data stream
-    var stream = std.io.fixedBufferStream(og_bytes.items);
-    var new_res = try RecordStore.read(allocator, stream.reader());
-    defer new_res.deinit();
+    var stream: std.Io.Reader = .fixed(og_bytes.items);
+    var new_res = try RecordStore.read(allocator, &stream);
+    defer new_res.deinit(allocator);
 
     // check that the read values are the same as the written values
-    var new_bytes = std.ArrayList(u8).init(allocator);
-    defer new_bytes.deinit();
-    try new_res.write(new_bytes.writer());
+    var new_bytes: std.ArrayList(u8) = .empty;
+    defer new_bytes.deinit(allocator);
+    var nw: std.Io.Writer.Allocating = .fromArrayList(allocator, &new_bytes);
+    try new_res.write(&nw.writer);
+    new_bytes = nw.toArrayList();
 
     try std.testing.expectEqualSlices(u8, og_bytes.items, new_bytes.items);
 }

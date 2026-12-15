@@ -110,56 +110,56 @@
     {
       "id": 1,
       "trait_id": null,
-      "neuron_type": "BiasNeuron",
-      "activation": "NullActivation"
+      "neuron_type": "bias",
+      "activation": "null"
     },
     {
       "id": 2,
       "trait_id": null,
-      "neuron_type": "InputNeuron",
-      "activation": "NullActivation"
+      "neuron_type": "input",
+      "activation": "null"
     },
     {
       "id": 3,
       "trait_id": null,
-      "neuron_type": "InputNeuron",
-      "activation": "NullActivation"
+      "neuron_type": "input",
+      "activation": "null"
     },
     {
       "id": 4,
       "trait_id": null,
-      "neuron_type": "InputNeuron",
-      "activation": "NullActivation"
+      "neuron_type": "input",
+      "activation": "null"
     },
     {
       "id": 5,
       "trait_id": null,
-      "neuron_type": "InputNeuron",
-      "activation": "NullActivation"
+      "neuron_type": "input",
+      "activation": "null"
     },
     {
       "id": 6,
       "trait_id": null,
-      "neuron_type": "OutputNeuron",
-      "activation": "TanhActivation"
+      "neuron_type": "output",
+      "activation": "tanh"
     },
     {
       "id": 7,
       "trait_id": null,
-      "neuron_type": "OutputNeuron",
-      "activation": "StepActivation"
+      "neuron_type": "output",
+      "activation": "step"
     },
     {
       "id": 8,
       "trait_id": null,
-      "neuron_type": "HiddenNeuron",
-      "activation": "GaussianBipolarActivation"
+      "neuron_type": "hidden",
+      "activation": "gaussian_bipolar"
     },
     {
       "id": 9,
       "trait_id": null,
-      "neuron_type": "HiddenNeuron",
-      "activation": "GaussianBipolarActivation"
+      "neuron_type": "hidden",
+      "activation": "gaussian_bipolar"
     }
   ],
   "genes": [

@@ -1,26 +1,21 @@
 const std = @import("std");
-const neat_activations = @import("../math/activations.zig");
-const es_layout = @import("evolvable_substrate_layout.zig");
-const opts = @import("../opts.zig");
-const fast_net = @import("../network/fast_network.zig");
-const cppn_impl = @import("cppn.zig");
-const quad = @import("quad_tree.zig");
 
-const Solver = @import("../network/solver.zig").Solver;
-const QuadNode = quad.QuadNode;
-const NodeActivationType = neat_activations.NodeActivationType;
-const QuadPoint = quad.QuadPoint;
-const PointF = quad.PointF;
-const checkNetworkSolverOutputs = cppn_impl.checkNetworkSolverOutputs;
-const fastSolverGenomeFromFile = cppn_impl.fastSolverGenomeFromFile;
-const createLink = cppn_impl.createLink;
-const createThresholdNormalizedLink = cppn_impl.createThresholdNormalizedLink;
-const FastNetworkLink = fast_net.FastNetworkLink;
-const FastModularNetworkSolver = fast_net.FastModularNetworkSolver;
-const EvolvableSubstrateLayout = es_layout.EvolvableSubstrateLayout;
-const MappedEvolvableSubstrateLayout = es_layout.MappedEvolvableSubstrateLayout;
-const Options = opts.Options;
-const nodeVariance = cppn_impl.nodeVariance;
+const Solver = @import("../network/solver.zig");
+const QuadNode = @import("quad_tree.zig").QuadNode;
+const NodeActivationType = @import("../math/activations.zig").NodeActivationType;
+const QuadPoint = @import("quad_tree.zig").QuadPoint;
+const PointF = @import("quad_tree.zig").PointF;
+const checkNetworkSolverOutputs = @import("root.zig").checkNetworkSolverOutputs;
+const fastSolverGenomeFromFile = @import("root.zig").fastSolverGenomeFromFile;
+const createLink = @import("root.zig").createLink;
+const createThresholdNormalizedLink = @import("root.zig").createThresholdNormalizedLink;
+const FastNetworkLink = @import("../network/fast_network.zig").FastNetworkLink;
+const FastModularNetworkSolver = @import("../network/fast_network.zig").FastModularNetworkSolver;
+const EvolvableSubstrateLayout = @import("evolvable_substrate_layout.zig").EvolvableSubstrateLayout;
+const MappedEvolvableSubstrateLayout = @import("evolvable_substrate_layout.zig").MappedEvolvableSubstrateLayout;
+const Options = @import("../opts.zig").Options;
+const nodeVariance = @import("root.zig").nodeVariance;
+const queryCPPN = @import("root.zig").queryCPPN;
 const Genome = @import("../genetics/genome.zig").Genome;
 
 /// The EvolvableSubstrate holds configuration of ANN produced by CPPN within hypecube where each 4-dimensional point
@@ -38,44 +33,38 @@ pub const EvolvableSubstrate = struct {
     cppn: Solver = undefined,
     /// The reusable coordinates buffer.
     coords: []f64,
-    /// Holds reference to underlying allocator, which is used to
-    /// free memory when `deinit` is called.
-    allocator: std.mem.Allocator,
 
     /// Initializes a new EvolvableSubstrate.
     pub fn init(allocator: std.mem.Allocator, layout: EvolvableSubstrateLayout, nodes_activation: NodeActivationType) !*EvolvableSubstrate {
-        var self = try allocator.create(EvolvableSubstrate);
-        var coords = try allocator.alloc(f64, 4);
-        for (coords) |*v| v.* = 0;
+        const self = try allocator.create(EvolvableSubstrate);
         self.* = .{
-            .allocator = allocator,
             .layout = layout,
             .nodes_activation = nodes_activation,
-            .coords = coords,
+            .coords = try allocator.alloc(f64, 4), // TODO (@cryptodeal): can probably store this as Array or Vector
         };
+        @memset(self.coords, 0);
         return self;
     }
 
     /// Initializes a new EvolvableSubstrate with bias.
     pub fn initWithBias(allocator: std.mem.Allocator, layout: EvolvableSubstrateLayout, nodes_activation: NodeActivationType, cppn_bias: f64) !*EvolvableSubstrate {
-        var self = try allocator.create(EvolvableSubstrate);
-        var coords = try allocator.alloc(f64, 5);
-        for (coords, 0..) |*v, i| v.* = if (i == 0) cppn_bias else 0;
+        const self = try allocator.create(EvolvableSubstrate);
         self.* = .{
-            .allocator = allocator,
             .layout = layout,
             .nodes_activation = nodes_activation,
-            .coords = coords,
+            .coords = try allocator.alloc(f64, 5),
         };
+        self.coords[0] = cppn_bias;
+        @memset(self.coords[1..], 0);
         return self;
     }
 
     /// Frees all associated memory.
-    pub fn deinit(self: *EvolvableSubstrate) void {
-        self.layout.deinit();
-        self.cppn.deinit();
-        self.allocator.free(self.coords);
-        self.allocator.destroy(self);
+    pub fn deinit(self: *EvolvableSubstrate, allocator: std.mem.Allocator) void {
+        self.layout.deinit(allocator);
+        self.cppn.deinit(allocator);
+        allocator.free(self.coords);
+        allocator.destroy(self);
     }
 
     /// Initializes a new network Solver based on current substrate layout and provided
@@ -85,19 +74,23 @@ pub const EvolvableSubstrate = struct {
         self.cppn = cppn;
 
         // the network layers will be collected in order: bias, input, output, hidden
-        var first_input: usize = 0;
-        var first_output: usize = first_input + self.layout.inputCount();
-        var first_hidden: usize = first_output + self.layout.outputCount();
+        const first_input: usize = 0;
+        const first_output: usize = first_input + self.layout.inputCount();
+        const first_hidden: usize = first_output + self.layout.outputCount();
 
-        var links = std.ArrayList(*FastNetworkLink).init(allocator);
+        var links: std.ArrayList(*FastNetworkLink) = .empty;
+        errdefer {
+            for (links.items) |l| l.deinit(allocator);
+            links.deinit(allocator);
+        }
         // The map to hold already created connections
-        var conn_map = std.StringHashMap(*FastNetworkLink).init(allocator);
+        var conn_map: std.StringHashMapUnmanaged(*FastNetworkLink) = .empty;
         defer {
             var iterator = conn_map.keyIterator();
             while (iterator.next()) |key| {
                 allocator.free(key.*);
             }
-            conn_map.deinit();
+            conn_map.deinit(allocator);
         }
 
         // Build connections from input nodes to the hidden nodes
@@ -105,24 +98,24 @@ pub const EvolvableSubstrate = struct {
         var in = first_input;
         while (in < first_output) : (in += 1) {
             // Analyze outgoing connectivity pattern from this input
-            var input = try self.layout.nodePosition(allocator, in - first_input, .InputNeuron);
-            defer input.deinit();
+            var input = try self.layout.nodePosition(allocator, in - first_input, .input);
+            defer input.deinit(allocator);
 
             // add input node to graph
-            // TODO: implement GraphML XML functionality and add node to graph
             root = try self.divideAndInit(allocator, input.x, input.y, true, context);
-            defer root.deinit();
+            // TODO (@cryptodeal): implement GraphML XML functionality and add node to graph
+            defer root.deinit(allocator);
 
-            var q_points = try self.pruneAndExpress(allocator, input.x, input.y, root, true, context);
+            const q_points = try self.pruneAndExpress(allocator, input.x, input.y, root, true, context);
             defer {
-                for (q_points) |qp| qp.deinit();
+                for (q_points) |qp| qp.deinit(allocator);
                 allocator.free(q_points);
             }
 
             // iterate over quad points and add nodes/connections
             for (q_points) |qp| {
                 // add hidden node to the substrate layout if needed
-                var target_idx = try self.addHiddenNode(allocator, qp, first_hidden);
+                const target_idx = try self.addHiddenNode(allocator, qp, first_hidden);
 
                 // if (missing_node) {
                 // add a node to the graph
@@ -146,21 +139,21 @@ pub const EvolvableSubstrate = struct {
             var hi = @as(i64, @intCast(first_hidden_iter));
             while (hi < last_hidden) : (hi += 1) {
                 // Analyze outgoing connectivity pattern from this hidden node
-                var hidden = try self.layout.nodePosition(allocator, @as(usize, @intCast(hi)) - first_hidden, .HiddenNeuron);
+                const hidden = try self.layout.nodePosition(allocator, @as(usize, @intCast(hi)) - first_hidden, .hidden);
 
                 root = try self.divideAndInit(allocator, hidden.x, hidden.y, true, context);
-                defer root.deinit();
+                defer root.deinit(allocator);
 
-                var q_points = try self.pruneAndExpress(allocator, hidden.x, hidden.y, root, true, context);
+                const q_points = try self.pruneAndExpress(allocator, hidden.x, hidden.y, root, true, context);
                 defer {
-                    for (q_points) |qp| qp.deinit();
+                    for (q_points) |qp| qp.deinit(allocator);
                     allocator.free(q_points);
                 }
 
                 // iterate over quad points and add nodes/connections
                 for (q_points) |qp| {
                     // add hidden node to the substrate layout if needed
-                    var target_idx = try self.addHiddenNode(allocator, qp, first_hidden);
+                    const target_idx = try self.addHiddenNode(allocator, qp, first_hidden);
 
                     // if (missing_node) {
                     // add a node to the graph
@@ -184,25 +177,25 @@ pub const EvolvableSubstrate = struct {
         var oi: usize = first_output;
         while (oi < first_hidden) : (oi += 1) {
             // Analyze incoming connectivity pattern
-            var output = try self.layout.nodePosition(allocator, oi - first_output, .OutputNeuron);
-            defer output.deinit();
+            var output = try self.layout.nodePosition(allocator, oi - first_output, .output);
+            defer output.deinit(allocator);
 
             // add output node to graph
             // TODO: implement GraphML XML functionality and add node to graph
 
             root = try self.divideAndInit(allocator, output.x, output.y, false, context);
-            defer root.deinit();
+            defer root.deinit(allocator);
 
-            var q_points = try self.pruneAndExpress(allocator, output.x, output.y, root, false, context);
+            const q_points = try self.pruneAndExpress(allocator, output.x, output.y, root, false, context);
             defer {
-                for (q_points) |qp| qp.deinit();
+                for (q_points) |qp| qp.deinit(allocator);
                 allocator.free(q_points);
             }
 
             // iterate over quad points and add nodes/connections where appropriate
             for (q_points) |qp| {
                 var node_point = try PointF.init(allocator, qp.x1, qp.y1);
-                defer node_point.deinit();
+                defer node_point.deinit(allocator);
                 var source_idx = self.layout.indexOfHidden(node_point) catch continue;
                 source_idx += first_hidden; // adjust index to the global indexes space
 
@@ -215,22 +208,28 @@ pub const EvolvableSubstrate = struct {
             }
         }
 
-        var total_neuron_count = self.layout.inputCount() + self.layout.outputCount() + self.layout.hiddenCount();
+        const total_neuron_count = self.layout.inputCount() + self.layout.outputCount() + self.layout.hiddenCount();
         // build activations
         var activations = try allocator.alloc(NodeActivationType, total_neuron_count);
         var i: usize = 0;
         while (i < total_neuron_count) : (i += 1) {
             if (i < first_output) {
                 // input nodes - NULL activation
-                activations[i] = .NullActivation;
+                activations[i] = .null;
             } else {
                 // hidden/output nodes - defined activation
                 activations[i] = self.nodes_activation;
             }
         }
 
+        if (total_neuron_count == 0 or links.items.len == 0 or activations.len != total_neuron_count) {
+            std.log.debug("failed to create network solver: links [{d}], nodes [{d}], activations [{d}]\n", .{ links.items.len, total_neuron_count, activations.len });
+            allocator.free(activations);
+            return error.FailedToCreateNetworkSolver;
+        }
+
         // create fast network solver
-        var modular_solver = try FastModularNetworkSolver.init(allocator, 0, self.layout.inputCount(), self.layout.outputCount(), total_neuron_count, activations, try links.toOwnedSlice(), null, null);
+        const modular_solver = try FastModularNetworkSolver.init(allocator, 0, self.layout.inputCount(), self.layout.outputCount(), total_neuron_count, activations, try links.toOwnedSlice(allocator), null, null);
         return Solver.init(modular_solver);
     }
 
@@ -239,23 +238,21 @@ pub const EvolvableSubstrate = struct {
         var added = false;
         var target_idx = self.layout.indexOfHidden(node_point) catch blk: {
             // add hidden node to the substrate layout
-            var temp_idx = try self.layout.addHiddenNode(node_point);
+            var temp_idx = try self.layout.addHiddenNode(allocator, node_point);
             temp_idx += first_hidden;
             added = true;
             break :blk temp_idx;
         };
         if (!added) {
             target_idx += first_hidden;
-            node_point.deinit();
+            node_point.deinit(allocator);
         }
         return target_idx;
     }
 
     /// The function to add new connection if appropriate while constructing network solver
-    fn addLink(_: *EvolvableSubstrate, allocator: std.mem.Allocator, use_leo: bool, conn_map: *std.StringHashMap(*FastNetworkLink), connections: *std.ArrayList(*FastNetworkLink), qp: *QuadPoint, source: usize, target: usize, context: *Options) !?*FastNetworkLink {
-        var key_list = std.ArrayList(u8).init(allocator);
-        try key_list.writer().print("{d}_{d}", .{ source, target });
-        var key = try key_list.toOwnedSlice();
+    fn addLink(_: *EvolvableSubstrate, allocator: std.mem.Allocator, use_leo: bool, conn_map: *std.StringHashMapUnmanaged(*FastNetworkLink), connections: *std.ArrayList(*FastNetworkLink), qp: *QuadPoint, source: usize, target: usize, context: *Options) !?*FastNetworkLink {
+        const key = try std.fmt.allocPrint(allocator, "{d}_{d}", .{ source, target });
         if (conn_map.contains(key)) {
             allocator.free(key);
             return null;
@@ -263,13 +260,13 @@ pub const EvolvableSubstrate = struct {
         var link: ?*FastNetworkLink = null;
         if (use_leo and qp.cppn_out[1] > 0) {
             link = try createLink(allocator, qp.weight(), source, target, context.hyperneat_ctx.?.weight_range);
-        } else if (!use_leo and @fabs(qp.weight()) > context.hyperneat_ctx.?.link_threshold) {
+        } else if (!use_leo and @abs(qp.weight()) > context.hyperneat_ctx.?.link_threshold) {
             // add only connections with signal exceeding provided threshold
             link = try createThresholdNormalizedLink(allocator, qp.weight(), source, target, context.hyperneat_ctx.?.link_threshold, context.hyperneat_ctx.?.weight_range);
         }
-        if (link != null) {
-            try connections.append(link.?);
-            try conn_map.put(key, link.?);
+        if (link) |l| {
+            try connections.append(allocator, l);
+            try conn_map.put(allocator, key, l);
             return link;
         } else {
             allocator.free(key);
@@ -280,42 +277,34 @@ pub const EvolvableSubstrate = struct {
     /// Returns quadtree, in which each quadnode at (x,y) stores CPPN activation level for its position. The initialized
     /// quadtree is used in the PruningAndExtraction phase to generate the actual ANN connections.
     fn divideAndInit(self: *EvolvableSubstrate, allocator: std.mem.Allocator, a: f64, b: f64, outgoing: bool, context: *Options) !*QuadNode {
-        var root = try QuadNode.init(allocator, 0, 0, 1, 1);
-        const queue_type = std.TailQueue(*QuadNode);
-        var queue = queue_type{};
-        var init_node = try allocator.create(queue_type.Node);
-        init_node.* = .{ .data = root };
-        queue.append(init_node);
-        while (queue.len > 0) {
+        const root = try QuadNode.init(allocator, 0, 0, 1, 1);
+        var queue: std.DoublyLinkedList = .{};
+        queue.append(&root.node);
+        while (queue.popFirst()) |queue_node| {
             // de-queue
-            var queue_node = queue.popFirst();
-            defer allocator.destroy(queue_node.?);
-            var p: *QuadNode = queue_node.?.data;
-
+            var p: *QuadNode = @fieldParentPtr("node", queue_node);
             // Divide into sub-regions and assign children to parent
-            try p.nodes.append(try QuadNode.init(allocator, p.x - p.width / 2, p.y - p.width / 2, p.width / 2, p.level + 1));
-            try p.nodes.append(try QuadNode.init(allocator, p.x - p.width / 2, p.y + p.width / 2, p.width / 2, p.level + 1));
-            try p.nodes.append(try QuadNode.init(allocator, p.x + p.width / 2, p.y + p.width / 2, p.width / 2, p.level + 1));
-            try p.nodes.append(try QuadNode.init(allocator, p.x + p.width / 2, p.y - p.width / 2, p.width / 2, p.level + 1));
+            try p.nodes.append(allocator, try QuadNode.init(allocator, p.x - p.width / 2, p.y - p.width / 2, p.width / 2, p.level + 1));
+            try p.nodes.append(allocator, try QuadNode.init(allocator, p.x - p.width / 2, p.y + p.width / 2, p.width / 2, p.level + 1));
+            try p.nodes.append(allocator, try QuadNode.init(allocator, p.x + p.width / 2, p.y - p.width / 2, p.width / 2, p.level + 1));
+            try p.nodes.append(allocator, try QuadNode.init(allocator, p.x + p.width / 2, p.y + p.width / 2, p.width / 2, p.level + 1));
 
             for (p.nodes.items) |node| {
                 if (outgoing) {
                     // Querying connection from input or hidden node (Outgoing connectivity pattern)
                     allocator.free(node.cppn_out);
-                    node.cppn_out = try self.queryCPPN(allocator, a, b, node.x, node.y);
+                    node.cppn_out = try self.queryCPPNImpl(allocator, a, b, node.x, node.y);
                 } else {
                     // Querying connection to output node (Incoming connectivity pattern)
                     allocator.free(node.cppn_out);
-                    node.cppn_out = try self.queryCPPN(allocator, node.x, node.y, a, b);
+                    node.cppn_out = try self.queryCPPNImpl(allocator, node.x, node.y, a, b);
                 }
             }
 
             // Divide until initial resolution or if variance is still high
             if (p.level < context.es_hyperneat_ctx.?.initial_depth or (p.level < context.es_hyperneat_ctx.?.maximal_depth and try nodeVariance(allocator, p) > context.es_hyperneat_ctx.?.division_threshold)) {
                 for (p.nodes.items) |c| {
-                    var node = try allocator.create(queue_type.Node);
-                    node.* = .{ .data = c };
-                    queue.append(node);
+                    queue.append(&c.node);
                 }
             }
         }
@@ -329,9 +318,9 @@ pub const EvolvableSubstrate = struct {
     /// Adds the connections that are in bands of the two-dimensional cross-section of the  hypercube containing the source
     /// or target node to the connections list and return modified list.
     fn pruneAndExpress(self: *EvolvableSubstrate, allocator: std.mem.Allocator, a: f64, b: f64, node: *QuadNode, outgoing: bool, context: *Options) ![]*QuadPoint {
-        var connections = std.ArrayList(*QuadPoint).init(allocator);
+        var connections: std.ArrayList(*QuadPoint) = .empty;
         // fast check
-        if (node.nodes.items.len == 0) return connections.toOwnedSlice();
+        if (node.nodes.items.len == 0) return &.{};
 
         // Traverse quadtree depth-first until the current node’s variance is smaller than the variance threshold or
         // until the node has no children (which means that the variance is zero).
@@ -340,39 +329,39 @@ pub const EvolvableSubstrate = struct {
         var top: f64 = 0;
         var bottom: f64 = 0;
         for (node.nodes.items) |quad_node| {
-            var child_variance = try nodeVariance(allocator, quad_node);
+            const child_variance = try nodeVariance(allocator, quad_node);
             if (child_variance >= context.es_hyperneat_ctx.?.variance_threshold) {
-                var new_cxns = try self.pruneAndExpress(allocator, a, b, quad_node, outgoing, context);
+                const new_cxns = try self.pruneAndExpress(allocator, a, b, quad_node, outgoing, context);
                 defer allocator.free(new_cxns);
-                try connections.appendSlice(new_cxns);
+                try connections.appendSlice(allocator, new_cxns);
             } else {
                 // Determine if point is in a band by checking neighbor CPPN values
                 if (outgoing) {
-                    var l = try self.queryCPPN(allocator, a, b, quad_node.x - node.width, quad_node.y);
+                    const l = try self.queryCPPNImpl(allocator, a, b, quad_node.x - node.width, quad_node.y);
                     defer allocator.free(l);
-                    left = @fabs(quad_node.weight() - l[0]);
-                    var r = try self.queryCPPN(allocator, a, b, quad_node.x + node.width, quad_node.y);
+                    left = @abs(quad_node.weight() - l[0]);
+                    const r = try self.queryCPPNImpl(allocator, a, b, quad_node.x + node.width, quad_node.y);
                     defer allocator.free(r);
-                    right = @fabs(quad_node.weight() - r[0]);
-                    var t = try self.queryCPPN(allocator, a, b, quad_node.x, quad_node.y - node.width);
+                    right = @abs(quad_node.weight() - r[0]);
+                    const t = try self.queryCPPNImpl(allocator, a, b, quad_node.x, quad_node.y - node.width);
                     defer allocator.free(t);
-                    top = @fabs(quad_node.weight() - t[0]);
-                    var bt = try self.queryCPPN(allocator, a, b, quad_node.x, quad_node.y + node.width);
+                    top = @abs(quad_node.weight() - t[0]);
+                    const bt = try self.queryCPPNImpl(allocator, a, b, quad_node.x, quad_node.y + node.width);
                     defer allocator.free(bt);
-                    bottom = @fabs(quad_node.weight() - bt[0]);
+                    bottom = @abs(quad_node.weight() - bt[0]);
                 } else {
-                    var l = try self.queryCPPN(allocator, quad_node.x - node.width, quad_node.y, a, b);
+                    const l = try self.queryCPPNImpl(allocator, quad_node.x - node.width, quad_node.y, a, b);
                     defer allocator.free(l);
-                    left = @fabs(quad_node.weight() - l[0]);
-                    var r = try self.queryCPPN(allocator, quad_node.x + node.width, quad_node.y, a, b);
+                    left = @abs(quad_node.weight() - l[0]);
+                    const r = try self.queryCPPNImpl(allocator, quad_node.x + node.width, quad_node.y, a, b);
                     defer allocator.free(r);
-                    right = @fabs(quad_node.weight() - r[0]);
-                    var t = try self.queryCPPN(allocator, quad_node.x, quad_node.y - node.width, a, b);
+                    right = @abs(quad_node.weight() - r[0]);
+                    const t = try self.queryCPPNImpl(allocator, quad_node.x, quad_node.y - node.width, a, b);
                     defer allocator.free(t);
-                    top = @fabs(quad_node.weight() - t[0]);
-                    var bt = try self.queryCPPN(allocator, quad_node.x, quad_node.y + node.width, a, b);
+                    top = @abs(quad_node.weight() - t[0]);
+                    const bt = try self.queryCPPNImpl(allocator, quad_node.x, quad_node.y + node.width, a, b);
                     defer allocator.free(bt);
-                    bottom = @fabs(quad_node.weight() - bt[0]);
+                    bottom = @abs(quad_node.weight() - bt[0]);
                 }
                 if (@max(@min(top, bottom), @min(left, right)) > context.es_hyperneat_ctx.?.banding_threshold) {
                     // Create new connection specified by QuadPoint(x1,y1,x2,y2,weight) in 4D hypercube
@@ -382,14 +371,14 @@ pub const EvolvableSubstrate = struct {
                     } else {
                         conn = try QuadPoint.init(allocator, quad_node.x, quad_node.y, a, b, quad_node);
                     }
-                    try connections.append(conn);
+                    try connections.append(allocator, conn);
                 }
             }
         }
-        return connections.toOwnedSlice();
+        return connections.toOwnedSlice(allocator);
     }
 
-    fn queryCPPN(self: *EvolvableSubstrate, allocator: std.mem.Allocator, x1: f64, y1: f64, x2: f64, y2: f64) ![]f64 {
+    fn queryCPPNImpl(self: *EvolvableSubstrate, allocator: std.mem.Allocator, x1: f64, y1: f64, x2: f64, y2: f64) ![]f64 {
         var offset: usize = 0;
         if (self.coords.len == 5) {
             // CPPN bias defined
@@ -399,7 +388,7 @@ pub const EvolvableSubstrate = struct {
         self.coords[offset + 1] = y1;
         self.coords[offset + 2] = x2;
         self.coords[offset + 3] = y2;
-        return cppn_impl.queryCPPN(allocator, self.coords, self.cppn);
+        return queryCPPN(allocator, self.coords, self.cppn);
     }
 };
 
@@ -410,23 +399,23 @@ test "EvolvableSubstrate create network solver" {
     const input_count: usize = 4;
     const output_count: usize = 2;
 
-    var layout = EvolvableSubstrateLayout.init(try MappedEvolvableSubstrateLayout.init(allocator, input_count, output_count));
+    var layout: EvolvableSubstrateLayout = .init(try MappedEvolvableSubstrateLayout.init(allocator, input_count, output_count));
 
-    var substr = try EvolvableSubstrate.init(allocator, layout, .SigmoidSteepenedActivation);
-    defer substr.deinit();
+    var substr = try EvolvableSubstrate.init(allocator, layout, .sigmoid_steepened);
+    defer substr.deinit(allocator);
 
-    const cppn = try fastSolverGenomeFromFile(allocator, cppn_hyperneat_test_genome_path);
+    const cppn = try fastSolverGenomeFromFile(allocator, std.testing.io, cppn_hyperneat_test_genome_path);
 
-    var context = try Options.readFromJSON(allocator, "data/test_es_hyperneat.json");
-    defer context.deinit();
+    var context = try Options.fromJson(allocator, std.testing.io, "data/test_es_hyperneat.json");
+    defer context.deinit(allocator);
 
     // test solver creation
     var solver = try substr.createNetworkSolver(allocator, cppn, false, context);
-    defer solver.deinit();
+    defer solver.deinit(allocator);
 
-    var total_node_count = input_count + output_count + layout.hiddenCount();
-    try std.testing.expect(total_node_count == solver.nodeCount());
-    try std.testing.expect(solver.linkCount() == 8);
+    const total_node_count = input_count + output_count + layout.hiddenCount();
+    try std.testing.expectEqual(total_node_count, solver.nodeCount());
+    try std.testing.expectEqual(@as(usize, 8), solver.linkCount());
 
     var out_expected = [_]f64{ 0.5, 0.5 };
     try checkNetworkSolverOutputs(allocator, solver, &out_expected, 1e-8);
@@ -437,23 +426,23 @@ test "EvolvableSubstrate create network solver LEO" {
     const input_count: usize = 4;
     const output_count: usize = 2;
 
-    var layout = EvolvableSubstrateLayout.init(try MappedEvolvableSubstrateLayout.init(allocator, input_count, output_count));
+    var layout: EvolvableSubstrateLayout = .init(try MappedEvolvableSubstrateLayout.init(allocator, input_count, output_count));
 
-    var substr = try EvolvableSubstrate.init(allocator, layout, .SigmoidSteepenedActivation);
-    defer substr.deinit();
+    var substr = try EvolvableSubstrate.init(allocator, layout, .sigmoid_steepened);
+    defer substr.deinit(allocator);
 
-    const cppn = try fastSolverGenomeFromFile(allocator, "data/test_cppn_hyperneat_leo_genome.json");
+    const cppn = try fastSolverGenomeFromFile(allocator, std.testing.io, "data/test_cppn_hyperneat_leo_genome.json");
 
-    var context = try Options.readFromJSON(allocator, "data/test_es_hyperneat.json");
-    defer context.deinit();
+    var context = try Options.fromJson(allocator, std.testing.io, "data/test_es_hyperneat.json");
+    defer context.deinit(allocator);
 
     // test solver creation
     var solver = try substr.createNetworkSolver(allocator, cppn, true, context);
-    defer solver.deinit();
+    defer solver.deinit(allocator);
 
-    var total_node_count = input_count + output_count + layout.hiddenCount();
-    try std.testing.expect(total_node_count == solver.nodeCount());
-    try std.testing.expect(solver.linkCount() == 19);
+    const total_node_count = input_count + output_count + layout.hiddenCount();
+    try std.testing.expectEqual(total_node_count, solver.nodeCount());
+    try std.testing.expectEqual(@as(usize, 19), solver.linkCount());
 
     var out_expected = [_]f64{ 0.5, 0.5 };
     try checkNetworkSolverOutputs(allocator, solver, &out_expected, 1e-8);

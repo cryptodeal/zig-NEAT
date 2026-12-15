@@ -1,9 +1,8 @@
 //! The standard Solver interface.
 
 const std = @import("std");
-const assert = std.debug.assert;
 
-pub const Solver = @This();
+pub const Self = @This();
 
 // The type erased pointer to the Solver implementation
 ptr: *anyopaque,
@@ -17,7 +16,7 @@ pub const VTable = struct {
 
     /// Propagates activation wave through all Network nodes by the provided number of steps by recursion from output nodes
     /// Returns true if activation wave passed from all inputs to the output nodes.
-    recursiveSteps: *const fn (ctx: *anyopaque) anyerror!bool,
+    recursiveSteps: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) anyerror!bool,
 
     /// Attempts to relax Network given number of steps until giving up. The Network is considered relaxed when absolute
     /// value of the change at any given point is less than `max_allowed_signal_delta` during activation waves propagation.
@@ -41,7 +40,7 @@ pub const VTable = struct {
     linkCount: *const fn (ctx: *anyopaque) usize,
 
     /// Frees all associated memory from underlying implementation.
-    deinit: *const fn (ctx: *anyopaque) void,
+    deinit: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) void,
 };
 
 // define interface methods wrapping vtable calls
@@ -49,70 +48,70 @@ pub const VTable = struct {
 /// Propagates activation wave through all Network nodes by the provided number of steps in forward direction.
 /// Normally the number of steps should be equal to the activation depth of the Network.
 /// Returns true if activation wave passed from all inputs to the output nodes.
-pub fn forwardSteps(self: Solver, allocator: std.mem.Allocator, steps: usize) !bool {
+pub fn forwardSteps(self: Self, allocator: std.mem.Allocator, steps: usize) !bool {
     return self.vtable.forwardSteps(self.ptr, allocator, steps);
 }
 
 /// Propagates activation wave through all Network nodes by the provided number of steps by recursion from output nodes
 /// Returns true if activation wave passed from all inputs to the output nodes.
-pub fn recursiveSteps(self: Solver) !bool {
-    return self.vtable.recursiveSteps(self.ptr);
+pub fn recursiveSteps(self: Self, allocator: std.mem.Allocator) !bool {
+    return self.vtable.recursiveSteps(self.ptr, allocator);
 }
 
 /// Attempts to relax Network a given number of steps until giving up. The Network is considered relaxed when absolute
 /// value of the change at any given point is less than `max_allowed_signal_delta` during activation waves propagation.
 /// If `max_allowed_signal_delta` value is less than or equal to 0, the method will return true without checking for relaxation.
-pub fn relax(self: Solver, allocator: std.mem.Allocator, max_steps: usize, max_allowed_signal_delta: f64) !bool {
+pub fn relax(self: Self, allocator: std.mem.Allocator, max_steps: usize, max_allowed_signal_delta: f64) !bool {
     return self.vtable.relax(self.ptr, allocator, max_steps, max_allowed_signal_delta);
 }
 
 /// Flushes Network state by removing all current activations. Returns true if Network flushed successfully or
 /// error.
-pub fn flush(self: Solver) !bool {
+pub fn flush(self: Self) !bool {
     return self.vtable.flush(self.ptr);
 }
 
 /// Set sensors values to the input nodes of the Network.
-pub fn loadSensors(self: Solver, inputs: []f64) !void {
+pub fn loadSensors(self: Self, inputs: []f64) !void {
     return self.vtable.loadSensors(self.ptr, inputs);
 }
 
 /// Read output values from the output nodes of the Network.
-pub fn readOutputs(self: Solver, allocator: std.mem.Allocator) ![]f64 {
+pub fn readOutputs(self: Self, allocator: std.mem.Allocator) ![]f64 {
     return self.vtable.readOutputs(self.ptr, allocator);
 }
 
 /// Returns the total number of neural units in the Network.
-pub fn nodeCount(self: Solver) usize {
+pub fn nodeCount(self: Self) usize {
     return self.vtable.nodeCount(self.ptr);
 }
 
 /// Returns the total number of links between nodes in the Network.
-pub fn linkCount(self: Solver) usize {
+pub fn linkCount(self: Self) usize {
     return self.vtable.linkCount(self.ptr);
 }
 
 /// Frees all associated memory from underlying implementation.
-pub fn deinit(self: Solver) void {
-    return self.vtable.deinit(self.ptr);
+pub fn deinit(self: Self, allocator: std.mem.Allocator) void {
+    return self.vtable.deinit(self.ptr, allocator);
 }
 
 /// Initializes a new Solver from the provided pointer to implementation.
-pub fn init(network_solver: anytype) Solver {
+pub fn init(network_solver: anytype) Self {
     const Ptr = @TypeOf(network_solver);
     const PtrInfo = @typeInfo(Ptr);
-    assert(PtrInfo == .Pointer); // Must be a pointer
-    assert(PtrInfo.Pointer.size == .One); // Must be a single-item pointer
-    assert(@typeInfo(PtrInfo.Pointer.child) == .Struct); // Must point to a struct
+    std.debug.assert(PtrInfo == .pointer); // Must be a pointer
+    std.debug.assert(PtrInfo.pointer.size == .one); // Must be a single-item pointer
+    std.debug.assert(@typeInfo(PtrInfo.pointer.child) == .@"struct"); // Must point to a struct
     const impl = struct {
         fn forwardSteps(ctx: *anyopaque, allocator: std.mem.Allocator, steps: usize) !bool {
             const self: Ptr = @ptrCast(@alignCast(ctx));
             return self.forwardSteps(allocator, steps);
         }
 
-        fn recursiveSteps(ctx: *anyopaque) !bool {
+        fn recursiveSteps(ctx: *anyopaque, allocator: std.mem.Allocator) !bool {
             const self: Ptr = @ptrCast(@alignCast(ctx));
-            return self.recursiveSteps();
+            return self.recursiveSteps(allocator);
         }
 
         fn relax(ctx: *anyopaque, allocator: std.mem.Allocator, max_steps: usize, max_allowed_signal_delta: f64) !bool {
@@ -145,9 +144,9 @@ pub fn init(network_solver: anytype) Solver {
             return self.linkCount();
         }
 
-        fn deinit(ctx: *anyopaque) void {
+        fn deinit(ctx: *anyopaque, allocator: std.mem.Allocator) void {
             const self: Ptr = @ptrCast(@alignCast(ctx));
-            self.deinit();
+            self.deinit(allocator);
         }
     };
 

@@ -31,15 +31,15 @@
   "babies_stolen": 0,
   "num_runs": 1000,
   "num_generations": 2000,
-  "epoch_executor_type": "EpochExecutorTypeSequential",
-  "gen_compat_method": "GenomeCompatibilityMethodFast",
+  "epoch_executor_type": "sequential",
+  "gen_compat_method": "fast",
   "node_activators": [
-    "SigmoidBipolarActivation",
-    "SigmoidSteepenedActivation",
-    "GaussianBipolarActivation",
-    "LinearAbsActivation",
-    "SineActivation",
-    "TanhActivation"
+    "sigmoid_bipolar",
+    "sigmoid_steepened",
+    "gaussian_bipolar",
+    "linear_abs",
+    "sine",
+    "tanh"
   ],
   "node_activators_prob": [
     0.15,
@@ -52,7 +52,7 @@
   "hyperneat_ctx": {
     "link_threshold": 0.2,
     "weight_range": 3,
-    "substrate_activator": "SigmoidBipolarActivation"
+    "substrate_activator": "sigmoid_bipolar"
   },
   "es_hyperneat_ctx": {
     "initial_depth": 4,

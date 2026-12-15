@@ -4,38 +4,42 @@ const env = @import("environment.zig");
 const VisualObject = env.VisualObject;
 
 pub fn createRetinaDataset(allocator: std.mem.Allocator) ![]*VisualObject {
-    var objs = std.ArrayList(*VisualObject).init(allocator);
+    var objs: std.ArrayList(*VisualObject) = .empty;
     // set left side objects
-    try objs.append(try VisualObject.init(allocator, .BothSides, ". .\n. ."));
-    try objs.append(try VisualObject.init(allocator, .BothSides, ". .\n. o"));
-    try objs.append(try VisualObject.init(allocator, .LeftSide, ". o\n. o"));
-    try objs.append(try VisualObject.init(allocator, .BothSides, ". o\n. ."));
-    try objs.append(try VisualObject.init(allocator, .LeftSide, ". o\no o"));
-    try objs.append(try VisualObject.init(allocator, .BothSides, ". .\no ."));
-    try objs.append(try VisualObject.init(allocator, .LeftSide, "o o\n. o"));
-    try objs.append(try VisualObject.init(allocator, .BothSides, "o .\n. ."));
+    try objs.append(allocator, try VisualObject.init(allocator, .both, ". .\n. ."));
+    try objs.append(allocator, try VisualObject.init(allocator, .both, ". .\n. o"));
+    try objs.append(allocator, try VisualObject.init(allocator, .left, ". o\n. o"));
+    try objs.append(allocator, try VisualObject.init(allocator, .both, ". o\n. ."));
+    try objs.append(allocator, try VisualObject.init(allocator, .left, ". o\no o"));
+    try objs.append(allocator, try VisualObject.init(allocator, .both, ". .\no ."));
+    try objs.append(allocator, try VisualObject.init(allocator, .left, "o o\n. o"));
+    try objs.append(allocator, try VisualObject.init(allocator, .both, "o .\n. ."));
 
     // set right side objects
-    try objs.append(try VisualObject.init(allocator, .BothSides, ". .\n. ."));
-    try objs.append(try VisualObject.init(allocator, .BothSides, "o .\n. ."));
-    try objs.append(try VisualObject.init(allocator, .RightSide, "o .\no ."));
-    try objs.append(try VisualObject.init(allocator, .BothSides, ". .\no ."));
-    try objs.append(try VisualObject.init(allocator, .RightSide, "o o\no ."));
-    try objs.append(try VisualObject.init(allocator, .BothSides, ". o\n. ."));
-    try objs.append(try VisualObject.init(allocator, .RightSide, "o .\no o"));
-    try objs.append(try VisualObject.init(allocator, .BothSides, ". .\n. o"));
+    try objs.append(allocator, try VisualObject.init(allocator, .both, ". .\n. ."));
+    try objs.append(allocator, try VisualObject.init(allocator, .both, "o .\n. ."));
+    try objs.append(allocator, try VisualObject.init(allocator, .right, "o .\no ."));
+    try objs.append(allocator, try VisualObject.init(allocator, .both, ". .\no ."));
+    try objs.append(allocator, try VisualObject.init(allocator, .right, "o o\no ."));
+    try objs.append(allocator, try VisualObject.init(allocator, .both, ". o\n. ."));
+    try objs.append(allocator, try VisualObject.init(allocator, .right, "o .\no o"));
+    try objs.append(allocator, try VisualObject.init(allocator, .both, ". .\n. o"));
 
-    return objs.toOwnedSlice();
+    return objs.toOwnedSlice(allocator);
 }
 
 test "Create Retina DataSet" {
     const allocator = std.testing.allocator;
-    var dataset = try createRetinaDataset(allocator);
-    defer allocator.free(dataset);
+    const dataset = try createRetinaDataset(allocator);
+    defer {
+        for (dataset) |vo| {
+            vo.deinit(allocator);
+        }
+        allocator.free(dataset);
+    }
 
-    try std.testing.expect(dataset.len == 16);
+    try std.testing.expectEqual(@as(usize, 16), dataset.len);
     for (dataset) |vo| {
-        defer vo.deinit();
-        try std.testing.expect(vo.data.len == 4);
+        try std.testing.expectEqual(@as(usize, 4), vo.data.len);
     }
 }

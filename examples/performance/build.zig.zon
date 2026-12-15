@@ -1,0 +1,17 @@
+.{
+    .name = .performance_example,
+    .version = "0.0.2",
+    .fingerprint = 0xcd3073c59d6cec7d,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .zigNEAT = .{
+            .path = "../../",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "data",
+    },
+}

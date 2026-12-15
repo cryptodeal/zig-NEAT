@@ -30,5 +30,5 @@ print_every 100
 babies_stolen 0
 num_runs 1
 num_generations 2000
-epoch_executor_type EpochExecutorTypeSequential
-gen_compat_method GenomeCompatibilityMethodLinear
+epoch_executor_type sequential
+gen_compat_method linear

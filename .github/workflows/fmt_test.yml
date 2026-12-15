@@ -9,14 +9,37 @@ jobs:
     steps:
       - uses: actions/checkout@v3
       - uses: goto-bus-stop/setup-zig@v2
+        with:
+            version: 0.17.1
       - run: zig build test
+      - name: Test cart2pole example
+        working-directory: examples/cart2pole
+        run: zig build test -Doptimize=ReleaseSafe --summary all
+      - name: Test cartpole example
+        working-directory: examples/cartpole
+        run: zig build test -Doptimize=ReleaseSafe --summary all
+      - name: Test maze example
+        working-directory: examples/maze
+        run: zig build test -Doptimize=ReleaseSafe --summary all
+      - name: Test performance example
+        working-directory: examples/performance
+        run: zig build test -Doptimize=ReleaseSafe --summary all
+      - name: Test retina example
+        working-directory: examples/retina
+        run: zig build test -Doptimize=ReleaseSafe --summary all
+      - name: Test xor example
+        working-directory: examples/xor
+        run: zig build test -Doptimize=ReleaseSafe --summary all
   lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v3
       - uses: goto-bus-stop/setup-zig@v2
-      - run: zig fmt --check src/*.zig
+        with:
+          version: 0.17.1
+      - run: zig fmt --check src examples
   deploy:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     permissions:
       pages: write
       id-token: write
@@ -30,11 +53,13 @@ jobs:
       - name: Setup Pages
         uses: actions/configure-pages@v3
       - uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: 0.17.1
       - run: zig build docs
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v2
         with:
-          path: "docs"
+          path: "zig-out/web/docs"
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v2

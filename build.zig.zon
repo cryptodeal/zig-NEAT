@@ -1,10 +1,15 @@
 .{
-    .name = "zigNEAT",
-    .version = "0.0.1",
-    .dependencies = .{
-        .json = .{
-            .url = "https://github.com/getty-zig/json/archive/b5f074d9adcff2ce5536436084465f08d52d1dff.tar.gz",
-            .hash = "1220092d65c8a38c4fcd107fb016eb0c2339815dcca9733bdd0078a98a362e74a6b6",
-        },
+    .name = .zigNEAT,
+    .version = "0.0.2",
+    .fingerprint = 0x59632e58ba11daf8,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{},
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "bench",
+        "README.md",
+        "LICENSE",
     },
 }
