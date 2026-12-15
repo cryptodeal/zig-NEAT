@@ -1,4 +1,5 @@
 const std = @import("std");
+const argsParser = @import("args");
 const zig_neat = @import("zigNEAT");
 
 // const NeatLogger = zig_neat.NeatLogger;
@@ -119,7 +120,7 @@ const CartPole = struct {
                 const res = try net.activateSteps(allocator, net_depth);
                 if (!res) {
                     // If it loops, exit returning only fitness of 1 step
-                    std.log.err("Failed to activate Network!", .{});
+                    std.log.warn("Failed to activate Network!", .{});
                     // logger.err("Failed to activate Network!", .{}, @src());
                     return 1;
                 }
@@ -528,17 +529,126 @@ const Cart2PoleGenerationEvaluator = struct {
     }
 };
 
-pub fn main(init: std.process.Init) !void {
-    var gpa = std.heap.DebugAllocator(.{}){};
-    defer std.debug.assert(gpa.deinit() == .ok);
-    const allocator = gpa.allocator();
+/// Parallel version of `Cart2PoleGenerationEvaluator` (goNEAT `cartDoublePoleParallelGenerationEvaluator`): the
+/// organisms of a generation are evaluated by a pool of `max_workers` workers, each with its own `CartPole`
+/// simulator. As in goNEAT, it doesn't run the non-Markov champion's long run and generalization tests.
+const Cart2PoleParallelGenerationEvaluator = struct {
+    base: Cart2PoleGenerationEvaluator,
+    /// The maximal number of concurrent workers.
+    max_workers: usize = 50,
 
-    // const allocator = std.heap.smp_allocator;
-    var opts: *Options = try Options.readOptions(allocator, init.io, "data/pole2_markov.neat");
+    /// Shared state of the workers evaluating one generation.
+    const WorkerCtx = struct {
+        organisms: []*Organism,
+        /// The winner flag of each organism, by index in `organisms`.
+        winners: []bool,
+        /// The index of the next organism to evaluate (Go's jobs channel).
+        next: std.atomic.Value(usize) = .init(0),
+        mu: std.Io.Mutex = .init,
+        /// The first error returned by a worker, if any.
+        err: ?anyerror = null,
+    };
+
+    fn setError(ctx: *WorkerCtx, io: std.Io, err: anyerror) std.Io.Cancelable!void {
+        try ctx.mu.lock(io);
+        defer ctx.mu.unlock(io);
+        if (ctx.err == null) ctx.err = err;
+    }
+
+    fn worker(self: *Cart2PoleParallelGenerationEvaluator, allocator: std.mem.Allocator, io: std.Io, ctx: *WorkerCtx) std.Io.Cancelable!void {
+        // create simulator environment
+        var cart_pole = CartPole.init(allocator, self.base.data.markov) catch |err| return setError(ctx, io, err);
+        defer cart_pole.deinit(allocator);
+        cart_pole.non_markov_long = false;
+        cart_pole.generalization_test = false;
+
+        // execute evaluation jobs
+        while (true) {
+            const i = ctx.next.fetchAdd(1, .monotonic);
+            if (i >= ctx.organisms.len) return;
+            ctx.winners[i] = self.base.orgEval(allocator, ctx.organisms[i], cart_pole) catch |err| return setError(ctx, io, err);
+        }
+    }
+
+    pub fn generationEvaluate(self: *Cart2PoleParallelGenerationEvaluator, allocator: std.mem.Allocator, io: std.Io, _: std.Random, opts: *Options, pop: *Population, epoch: *Generation) !void {
+        const organisms = pop.organisms.items;
+        // as goNEAT's organism mapping, refuse duplicate genome IDs
+        var ids: std.AutoHashMapUnmanaged(i64, void) = .empty;
+        defer ids.deinit(allocator);
+        for (organisms) |org| {
+            const gop = try ids.getOrPut(allocator, org.genotype.id);
+            if (gop.found_existing) {
+                std.log.err("organism with {d} already exists in mapping", .{org.genotype.id});
+                return error.DuplicateOrganismId;
+            }
+        }
+
+        const winners = try allocator.alloc(bool, organisms.len);
+        defer allocator.free(winners);
+        @memset(winners, false);
+        var ctx: WorkerCtx = .{ .organisms = organisms, .winners = winners };
+
+        // create pool of workers
+        var group: std.Io.Group = .init;
+        for (0..@max(self.max_workers, 1)) |_| {
+            group.concurrent(io, worker, .{ self, allocator, io, &ctx }) catch {
+                // concurrency unavailable, fallback to async
+                group.async(io, worker, .{ self, allocator, io, &ctx });
+            };
+        }
+        // wait for evaluation results
+        try group.await(io);
+        if (ctx.err) |err| return err;
+
+        // goNEAT reads the results in the order the workers finish; here they are read in population order
+        for (organisms, winners) |org, winner| {
+            if (winner and (epoch.champion == null or org.fitness > epoch.champion.?.fitness)) {
+                // This will be winner in Markov case
+                epoch.solved = true;
+                epoch.winner_nodes = org.genotype.nodes.len;
+                epoch.winner_genes = @as(usize, @intCast(org.genotype.extrons()));
+                epoch.winner_evals = opts.pop_size * epoch.id + @as(usize, @intCast(org.genotype.id));
+                epoch.champion = org;
+                org.is_winner = true;
+            }
+        }
+
+        // Fill statistics about current epoch
+        try epoch.fillPopulationStatistics(allocator, pop);
+
+        if (epoch.solved) {
+            // print winner organism's statistics
+            var org: *Organism = epoch.champion.?;
+            const depth = try (try org.getPhenotype(allocator)).maxActivationDepthCapped(0);
+            std.log.debug("Activation depth of the winner: {d}\n", .{depth});
+        }
+    }
+};
+
+/// The experiments this example runs (goNEAT executor's `-experiment` values).
+const ExperimentName = enum { cart_2pole_markov, @"cart_2pole_non-markov", cart_2pole_markov_parallel };
+
+/// The command line options: `--experiment <name>` and `--max_workers <n>`.
+const BuildOptions = struct {
+    experiment: ExperimentName = .cart_2pole_markov,
+    /// The maximum number of concurrent workers (goNEAT executor's `-max_workers`, default 50).
+    max_workers: usize = 50,
+};
+
+pub fn main(init: std.process.Init) !void {
+    const allocator = init.gpa;
+    const cli_args = try argsParser.parseForCurrentProcess(BuildOptions, init, .print);
+    defer cli_args.deinit();
+    const cli = cli_args.options;
+    const markov = cli.experiment != .@"cart_2pole_non-markov";
+    const options_path = if (markov) "data/pole2_markov.neat" else "data/pole2_non-markov.neat";
+    const genome_path = if (markov) "data/pole2_markov_startgenes" else "data/pole2_non-markov_startgenes";
+
+    var opts: *Options = try Options.readOptions(allocator, init.io, options_path);
     defer opts.deinit(allocator);
 
     // initialize Genome
-    var start_genome = try Genome.readFromFile(allocator, init.io, "data/pole2_markov_startgenes");
+    var start_genome = try Genome.readFromFile(allocator, init.io, genome_path);
     defer start_genome.deinit(allocator);
 
     var experiment = try Experiment.init(allocator, 0);
@@ -550,18 +660,91 @@ pub fn main(init: std.process.Init) !void {
     var prng = std.Random.DefaultPrng.init(std.mem.readInt(u64, &seed, .little));
 
     var ctx = Cart2PoleData{
-        .markov = true,
+        .markov = markov,
         .action_type = .continuous,
     };
 
     var cart2pole_eval = Cart2PoleGenerationEvaluator{
         .data = &ctx,
     };
+    var parallel_eval = Cart2PoleParallelGenerationEvaluator{
+        .base = cart2pole_eval,
+        .max_workers = cli.max_workers,
+    };
 
-    const evaluator = GenerationEvaluator.init(&cart2pole_eval);
+    const evaluator = switch (cli.experiment) {
+        .cart_2pole_markov, .@"cart_2pole_non-markov" => GenerationEvaluator.init(&cart2pole_eval),
+        .cart_2pole_markov_parallel => GenerationEvaluator.init(&parallel_eval),
+    };
 
     try experiment.execute(allocator, init.io, prng.random(), opts, start_genome, evaluator, null);
 
     const res = experiment.avgWinnerStats();
     std.log.info("avg_winner_stats: {any}\n", .{res});
+}
+
+fn expectInRange(value: f64, min: f64, max: f64) !void {
+    try std.testing.expect(value >= min and value <= max);
+}
+
+fn countSolvedTrials(experiment: *Experiment) usize {
+    var solved: usize = 0;
+    for (experiment.trials.items) |t| {
+        if (t.solved()) solved += 1;
+    }
+    return solved;
+}
+
+const Cart2PoleTestBounds = struct { min_nodes: f64, max_nodes: f64, min_genes: f64, max_genes: f64 };
+
+/// Runs a 5 trials experiment; `parallel_workers` selects the parallel evaluator with that many workers.
+fn runCart2PoleTest(options_path: []const u8, genome_path: []const u8, markov: bool, parallel_workers: ?usize, bounds: Cart2PoleTestBounds) !void {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var opts: *Options = try Options.readOptions(allocator, io, options_path);
+    defer opts.deinit(allocator);
+    var start_genome = try Genome.readFromFile(allocator, io, genome_path);
+    defer start_genome.deinit(allocator);
+
+    opts.num_runs = 5;
+    var experiment = try Experiment.init(allocator, 0);
+    defer experiment.deinit(allocator);
+
+    var ctx = Cart2PoleData{ .markov = markov, .action_type = .continuous };
+    var cart2pole_eval = Cart2PoleGenerationEvaluator{ .data = &ctx };
+    var parallel_eval = Cart2PoleParallelGenerationEvaluator{ .base = cart2pole_eval, .max_workers = parallel_workers orelse 1 };
+    const evaluator = if (parallel_workers != null) GenerationEvaluator.init(&parallel_eval) else GenerationEvaluator.init(&cart2pole_eval);
+    // to make sure we have predictable results
+    var prng = std.Random.DefaultPrng.init(423);
+    try experiment.execute(allocator, io, prng.random(), opts, start_genome, evaluator, null);
+
+    // Find winner statistics
+    const stats = experiment.avgWinnerStats();
+    try expectInRange(stats.avg_nodes, bounds.min_nodes, bounds.max_nodes);
+    try expectInRange(stats.avg_genes, bounds.min_genes, bounds.max_genes);
+    const max_evals: f64 = @floatFromInt(opts.pop_size * opts.num_generations);
+    try std.testing.expect(stats.avg_evals < max_evals);
+
+    const solved = countSolvedTrials(experiment);
+    try std.testing.expect(solved > 0);
+}
+
+// Run double pole-balancing experiment with Markov environment setup
+// (goNEAT `TestCartDoublePoleGenerationEvaluator_GenerationEvaluateMarkov`).
+test "Cart2Pole generation evaluator Markov" {
+    try runCart2PoleTest("data/pole2_markov.neat", "data/pole2_markov_startgenes", true, null, .{ .min_nodes = 8, .max_nodes = 40, .min_genes = 7, .max_genes = 50 });
+}
+
+// Run double pole-balancing experiment with Non-Markov environment setup
+// (goNEAT `TestCartDoublePoleGenerationEvaluator_GenerationEvaluateNonMarkov`).
+// goNEAT also logs the best generalization score from the trials' champions; zig-NEAT frees each trial's
+// population when the trial ends, so champions can't be read back after `execute` returns.
+test "Cart2Pole generation evaluator Non-Markov" {
+    try runCart2PoleTest("data/pole2_non-markov.neat", "data/pole2_non-markov_startgenes", false, null, .{ .min_nodes = 5, .max_nodes = 40, .min_genes = 5, .max_genes = 50 });
+}
+
+// Run double pole-balancing experiment with Markov environment setup using the parallel evaluator with 50 workers
+// (goNEAT `TestCartDoublePoleParallelGenerationEvaluator_GenerationEvaluate_Markov`).
+test "Cart2Pole parallel generation evaluator Markov" {
+    try runCart2PoleTest("data/pole2_markov.neat", "data/pole2_markov_startgenes", true, 50, .{ .min_nodes = 8, .max_nodes = 40, .min_genes = 7, .max_genes = 50 });
 }

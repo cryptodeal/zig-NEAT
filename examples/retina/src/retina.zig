@@ -199,6 +199,131 @@ pub const RetinaGenerationEvaluator = struct {
     }
 };
 
+/// Parallel version of `RetinaGenerationEvaluator` (goESHyperNEAT `parallelGenerationEvaluator`): the organisms
+/// of a generation are evaluated by a pool of `max_workers` workers. Each evaluation builds its own substrate and
+/// solver, so the workers share only read-only state (the environment and the options).
+pub const RetinaParallelGenerationEvaluator = struct {
+    base: RetinaGenerationEvaluator,
+    /// The maximal number of concurrent workers (values below 1 are treated as 1, as in goESHyperNEAT).
+    max_workers: usize = 1,
+
+    /// The evaluation result of one organism.
+    const EvalResult = struct {
+        winner: bool = false,
+        solver_links: usize = 0,
+        solver_nodes: usize = 0,
+    };
+
+    /// Shared state of the workers evaluating one generation.
+    const WorkerCtx = struct {
+        organisms: []*Organism,
+        /// The result of each organism, by index in `organisms`.
+        results: []EvalResult,
+        /// The index of the next organism to evaluate (Go's jobs channel).
+        next: std.atomic.Value(usize) = .init(0),
+        mu: std.Io.Mutex = .init,
+        /// The first error returned by a worker, if any.
+        err: ?anyerror = null,
+    };
+
+    fn worker(self: *RetinaParallelGenerationEvaluator, allocator: std.mem.Allocator, io: std.Io, opts: *Options, ctx: *WorkerCtx) std.Io.Cancelable!void {
+        // goESHyperNEAT gives each worker a private copy of the evaluator; zig-NEAT's evaluator has no mutable
+        // state used during evaluation, so the workers share it.
+        while (true) {
+            const i = ctx.next.fetchAdd(1, .monotonic);
+            if (i >= ctx.organisms.len) return;
+            var res = self.base.orgEval(allocator, opts, ctx.organisms[i]) catch |err| {
+                try ctx.mu.lock(io);
+                defer ctx.mu.unlock(io);
+                if (ctx.err == null) ctx.err = err;
+                return;
+            };
+            ctx.results[i] = .{ .winner = res.is_winner, .solver_links = res.solver.linkCount(), .solver_nodes = res.solver.nodeCount() };
+            res.solver.deinit(allocator);
+        }
+    }
+
+    /// Evaluates a population of organisms in parallel on the retina experiment.
+    pub fn generationEvaluate(self: *RetinaParallelGenerationEvaluator, allocator: std.mem.Allocator, io: std.Io, _: std.Random, opts: *Options, pop: *Population, epoch: *Generation) !void {
+        const organisms = pop.organisms.items;
+        // as goESHyperNEAT's organism mapping, refuse duplicate genome IDs
+        var ids: std.AutoHashMapUnmanaged(i64, void) = .empty;
+        defer ids.deinit(allocator);
+        for (organisms) |org| {
+            const gop = try ids.getOrPut(allocator, org.genotype.id);
+            if (gop.found_existing) {
+                std.log.err("organism with {d} already exists in mapping", .{org.genotype.id});
+                return error.DuplicateOrganismId;
+            }
+        }
+
+        const results = try allocator.alloc(EvalResult, organisms.len);
+        defer allocator.free(results);
+        @memset(results, .{});
+        var ctx: WorkerCtx = .{ .organisms = organisms, .results = results };
+
+        var group: std.Io.Group = .init;
+        for (0..@max(self.max_workers, 1)) |_| {
+            group.concurrent(io, worker, .{ self, allocator, io, opts, &ctx }) catch {
+                // concurrency unavailable, fallback to async
+                group.async(io, worker, .{ self, allocator, io, opts, &ctx });
+            };
+        }
+        try group.await(io);
+        if (ctx.err) |err| return err;
+
+        var max_population_fitness: f64 = 0.0;
+        var best_link_count: usize = 0;
+        var best_node_count: usize = 0;
+        var best_solver_links: i64 = -1;
+        var best_solver_nodes: i64 = -1;
+
+        // goESHyperNEAT reads the results in the order the workers finish; here they are read in population order
+        for (organisms, results) |org, res| {
+            if (org.fitness > max_population_fitness) {
+                max_population_fitness = org.fitness;
+                best_link_count = @intCast((try org.getPhenotype(allocator)).linkCount());
+                best_node_count = @intCast((try org.getPhenotype(allocator)).nodeCount());
+                best_solver_links = @intCast(res.solver_links);
+                best_solver_nodes = @intCast(res.solver_nodes);
+            }
+
+            if (res.winner and (epoch.champion == null or org.fitness > epoch.champion.?.fitness)) {
+                epoch.solved = true;
+                epoch.winner_nodes = org.genotype.nodes.len;
+                epoch.winner_genes = @as(usize, @intCast(org.genotype.extrons()));
+                epoch.winner_evals = opts.pop_size * epoch.id + @as(usize, @intCast(org.genotype.id));
+                epoch.champion = org;
+                org.is_winner = true;
+            }
+        }
+
+        // Fill statistics about current epoch
+        try epoch.fillPopulationStatistics(allocator, pop);
+
+        if (epoch.solved) {
+            var org = epoch.champion.?;
+            const depth = try (try org.getPhenotype(allocator)).maxActivationDepthCapped(0);
+            std.log.debug("Activation depth of the winner: {d}\n", .{depth});
+
+            // Dump the winner organism's genome (goESHyperNEAT writes it as plain text; zig-NEAT uses JSON).
+            // goESHyperNEAT also dumps the winner's substrate graph (GraphML), which zig-NEAT can't write yet.
+            const path = try std.fmt.allocPrint(allocator, "out/retina_cppn_winner_trial{d}_gen{d}.json", .{ epoch.trial_id, epoch.id });
+            defer allocator.free(path);
+            if (org.genotype.toJson(io, path)) {
+                std.log.info("Generation #{d} winner's genome dumped to: {s}\n", .{ epoch.id, path });
+            } else |err| {
+                std.log.err("Failed to dump winner organism's genome, reason: {any}\n", .{err});
+            }
+        } else if (epoch.id < opts.num_generations - 1) {
+            const species_count = pop.species.items.len;
+            // adjust species count by keeping it constant
+            adjustSpeciesNumber(species_count, epoch.id, self.base.compat_adjust_freq, self.base.num_species_target, opts);
+            std.log.info("{d} species -> {d} organisms [compatibility threshold: {d:.1}, target: {d}]\nbest CPNN organism [fitness: {d:.2}, links: {d}, nodes: {d}], best solver [links: {d}, nodes: {d}]", .{ species_count, pop.organisms.items.len, opts.compat_threshold, self.base.num_species_target, max_population_fitness, best_link_count, best_node_count, best_solver_links, best_solver_nodes });
+        }
+    }
+};
+
 fn evalPredictions(allocator: std.mem.Allocator, predictions: []f64, left_obj: *VisualObject, right_obj: *VisualObject) !f64 {
     // Convert predictions[i] to 1.0 or 0.0 about 0.5 threshold
     var norm_predictions = try allocator.alloc(f64, predictions.len);

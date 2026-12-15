@@ -332,83 +332,76 @@ pub fn AllShortest(comptime IdType: type, comptime WeightType: type, comptime No
             return .init(allocator, path, wt, unique);
         }
 
-        fn allBetweenCb(allocator: std.mem.Allocator, res: *AllBetween(WeightType, NodeType), path: *std.ArrayList(*NodeType)) !void {
-            try res.addPath(allocator, path);
-        }
-
+        /// Returns all shortest paths from `src` to `dst` (port of gonum's `AllShortest.AllBetween`).
+        /// Each path is listed from `src` to `dst`.
         pub fn allBetween(self: *Self, allocator: std.mem.Allocator, src: IdType, dst: IdType) !*AllBetween(WeightType, NodeType) {
             var res: *AllBetween(WeightType, NodeType) = try .init(allocator);
+            errdefer res.deinit(allocator);
             const from = self.index_of.get(src);
             const to = self.index_of.get(dst);
+            if (from == null or to == null) {
+                return res;
+            }
             const test_path = try self.at(allocator, from.?, to.?);
             defer allocator.free(test_path);
-            if (from == null or to == null or test_path.len == 0) {
+            if (test_path.len == 0) {
                 if (src == dst) {
                     var path: std.ArrayList(*NodeType) = .empty;
                     try path.append(allocator, self.nodes[from.?]);
                     try res.addPath(allocator, &path);
                     res.weight = 0;
-                    return res;
                 }
                 return res;
             }
             res.weight = self.dist[from.?][to.?];
-            var n: *NodeType = undefined;
-            if (self.forward) {
-                n = self.nodes[from.?];
-            } else {
-                n = self.nodes[to.?];
-            }
+            const n: *NodeType = if (self.forward) self.nodes[from.?] else self.nodes[to.?];
             const seen = try allocator.alloc(bool, self.N);
             defer allocator.free(seen);
+            @memset(seen, false);
 
             var path: std.ArrayList(*NodeType) = .empty;
             try path.append(allocator, n);
 
-            try self.allBetweenImpl(allocator, from.?, to.?, seen, &path, res, allBetweenCb);
+            try self.allBetweenImpl(allocator, from.?, to.?, seen, path, res);
 
             return res;
         }
 
-        fn allBetweenImpl(self: *Self, allocator: std.mem.Allocator, from: usize, to: usize, seen: []bool, path: ?*std.ArrayList(*NodeType), res: *AllBetween(WeightType, NodeType), func: *const fn (std.mem.Allocator, *AllBetween(WeightType, NodeType), *std.ArrayList(*NodeType)) std.mem.Allocator.Error!void) !void {
+        /// Takes ownership of `path`: it is either stored in `res` (when a complete path was found)
+        /// or freed. Every branch gets its own copy of the path, as gonum's `append` does.
+        fn allBetweenImpl(self: *Self, allocator: std.mem.Allocator, from: usize, to: usize, seen: []bool, path: std.ArrayList(*NodeType), res: *AllBetween(WeightType, NodeType)) !void {
+            var owned_path = path;
             if (self.forward) {
                 seen[from] = true;
             } else {
                 seen[to] = true;
             }
             if (from == to) {
-                if (path) |p| {
-                    if (!self.forward) std.mem.reverse(*NodeType, p.items);
-                    try func(allocator, res, p);
-                    if (!self.forward) std.mem.reverse(*NodeType, p.items);
-                    return;
-                } else return;
+                if (!self.forward) std.mem.reverse(*NodeType, owned_path.items);
+                res.addPath(allocator, &owned_path) catch |err| {
+                    owned_path.deinit(allocator);
+                    return err;
+                };
+                return;
             }
-            var first = true;
-            var seen_work: []bool = &.{};
-            defer allocator.free(seen_work);
+            defer owned_path.deinit(allocator);
+
             const p_at = try self.at(allocator, from, to);
             defer allocator.free(p_at);
-            var used_path: std.ArrayList(*NodeType) = .empty;
-            var src: usize = from;
-            var dst: usize = to;
+            const seen_work = try allocator.alloc(bool, self.N);
+            defer allocator.free(seen_work);
             for (p_at) |n| {
                 if (seen[n]) continue;
-                if (first) {
-                    used_path = try path.?.*.clone(allocator);
-                    seen_work = try allocator.alloc(bool, self.N);
-                    first = false;
-                }
-                if (self.forward) {
-                    src = n;
-                } else {
-                    dst = n;
-                }
+                const src: usize = if (self.forward) n else from;
+                const dst: usize = if (self.forward) to else n;
                 @memcpy(seen_work, seen);
-                try used_path.append(allocator, self.nodes[n]);
-                try self.allBetweenImpl(allocator, src, dst, seen_work, &used_path, res, func);
+                var next_path = try owned_path.clone(allocator);
+                next_path.append(allocator, self.nodes[n]) catch |err| {
+                    next_path.deinit(allocator);
+                    return err;
+                };
+                try self.allBetweenImpl(allocator, src, dst, seen_work, next_path, res);
             }
-            path.?.*.deinit(allocator);
         }
     };
 }

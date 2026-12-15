@@ -154,14 +154,10 @@ pub const Gene = struct {
                 1 => in_node_id = try std.fmt.parseInt(i64, d, 10),
                 2 => out_node_id = try std.fmt.parseInt(i64, d, 10),
                 3 => weight = try std.fmt.parseFloat(f64, d),
-                4 => {
-                    if (std.mem.eql(u8, d, "true")) recurrent = true;
-                },
+                4 => recurrent = parseBool(d) orelse return error.MalformedGeneInGenomeFile,
                 5 => innovation_num = try std.fmt.parseInt(i64, d, 10),
                 6 => mut_num = try std.fmt.parseFloat(f64, d),
-                7 => {
-                    if (std.mem.eql(u8, d, "true")) enabled = true;
-                },
+                7 => enabled = parseBool(d) orelse return error.MalformedGeneInGenomeFile,
                 else => break,
             }
         }
@@ -251,4 +247,23 @@ test "new Gene copy" {
     try std.testing.expectEqual(g1.link.cxn_weight, g_copy.link.cxn_weight);
     try std.testing.expectEqual(g1.mutation_num, g_copy.mutation_num);
     try std.testing.expectEqual(g1.is_enabled, g_copy.is_enabled);
+}
+
+/// Parses a boolean the way Go's `strconv.ParseBool` does (goNEAT plain-text genomes write genes' flags as `0`/`1`).
+fn parseBool(s: []const u8) ?bool {
+    const trimmed = std.mem.trim(u8, s, " \t\r\n");
+    const true_values = [_][]const u8{ "1", "t", "T", "true", "TRUE", "True" };
+    const false_values = [_][]const u8{ "0", "f", "F", "false", "FALSE", "False" };
+    for (true_values) |v| if (std.mem.eql(u8, trimmed, v)) return true;
+    for (false_values) |v| if (std.mem.eql(u8, trimmed, v)) return false;
+    return null;
+}
+
+test "parseBool accepts goNEAT gene flags" {
+    try std.testing.expectEqual(@as(?bool, true), parseBool("1"));
+    try std.testing.expectEqual(@as(?bool, true), parseBool("true"));
+    try std.testing.expectEqual(@as(?bool, true), parseBool("1\r"));
+    try std.testing.expectEqual(@as(?bool, false), parseBool("0"));
+    try std.testing.expectEqual(@as(?bool, false), parseBool("false"));
+    try std.testing.expectEqual(@as(?bool, null), parseBool("yes"));
 }

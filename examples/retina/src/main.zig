@@ -1,8 +1,10 @@
 const std = @import("std");
+const argsParser = @import("args");
 const zigNEAT = @import("zigNEAT");
 const retina_env = @import("environment.zig");
 const retina = @import("retina.zig");
 const RetinaGenerationEvaluator = retina.RetinaGenerationEvaluator;
+const RetinaParallelGenerationEvaluator = retina.RetinaParallelGenerationEvaluator;
 
 const createRetinaDataset = @import("dataset.zig").createRetinaDataset;
 const Options = zigNEAT.Options;
@@ -15,12 +17,22 @@ const species_target: usize = 15;
 const species_compat_adjust_freq: usize = 10;
 const use_leo = true;
 
-pub fn main(init: std.process.Init) !void {
-    var gpa = std.heap.DebugAllocator(.{}){};
-    defer std.debug.assert(gpa.deinit() == .ok);
-    const allocator = gpa.allocator();
+/// The experiments this example runs (goESHyperNEAT executor's `-experiment` values).
+const ExperimentName = enum { retina, @"retina-parallel" };
 
-    // const allocator = std.heap.smp_allocator;
+/// The command line options: `--experiment <retina|retina-parallel>` and `--max-workers <n>`.
+const BuildOptions = struct {
+    experiment: ExperimentName = .retina,
+    /// The maximum number of workers for the parallel experiment (goESHyperNEAT executor's `-max-workers`,
+    /// default 1).
+    @"max-workers": usize = 1,
+};
+
+pub fn main(init: std.process.Init) !void {
+    const allocator = init.gpa;
+    const cli_args = try argsParser.parseForCurrentProcess(BuildOptions, init, .print);
+    defer cli_args.deinit();
+    const cli = cli_args.options;
 
     var seed: [8]u8 = undefined;
     init.io.random(&seed);
@@ -50,7 +62,15 @@ pub fn main(init: std.process.Init) !void {
         .compat_adjust_freq = species_compat_adjust_freq,
     };
 
-    const evaluator = GenerationEvaluator.init(&gen_eval);
+    var parallel_eval = RetinaParallelGenerationEvaluator{
+        .base = gen_eval,
+        .max_workers = cli.@"max-workers",
+    };
+
+    const evaluator = switch (cli.experiment) {
+        .retina => GenerationEvaluator.init(&gen_eval),
+        .@"retina-parallel" => GenerationEvaluator.init(&parallel_eval),
+    };
     try experiment.execute(allocator, init.io, prng.random(), options, start_genome, evaluator, null);
 }
 

@@ -2515,8 +2515,12 @@ pub const Genome = struct {
         var trait_list: std.ArrayList(*Trait) = .empty;
         var node_list: std.ArrayList(*NNode) = .empty;
         var gene_list: std.ArrayList(*Gene) = .empty;
-        var new_line_iterator = std.mem.splitScalar(u8, buf, '\n');
-        while (new_line_iterator.next()) |line| {
+        // like goNEAT's `bufio.ScanLines`, a final line ending doesn't start another (empty) line
+        // and a trailing '\r' is dropped from each line
+        const content = if (std.mem.endsWith(u8, buf, "\n")) buf[0 .. buf.len - 1] else buf;
+        var new_line_iterator = std.mem.splitScalar(u8, content, '\n');
+        while (new_line_iterator.next()) |raw_line| {
+            const line = std.mem.trimEnd(u8, raw_line, "\r");
             var split = std.mem.splitScalar(u8, line, ' ');
             const first = split.first();
             const rest = split.rest();

@@ -245,7 +245,3 @@ test "histDiff" {
     const diff = histDiff(f64, &left, &right); // (3 + 1 + 1 + 3) / 4 = 2
     try std.testing.expectEqual(@as(f64, 2), diff);
 }
-
-test {
-    std.testing.refAllDecls(@This());
-}

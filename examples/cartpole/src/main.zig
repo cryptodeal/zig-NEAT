@@ -1,4 +1,5 @@
 const std = @import("std");
+const argsParser = @import("args");
 const zig_neat = @import("zigNEAT");
 
 // const NeatLogger = zig_neat.NeatLogger;
@@ -100,12 +101,12 @@ const CartPoleGenerationEvaluator = struct {
 
         const net_depth = net.maxActivationDepthCapped(0) catch |err| {
             // Go logs a warning and ends up returning 1 step (ForwardSteps with depth -1 never activates)
-            std.log.err("Failed to estimate maximal depth of the network with loop: {s}", .{@errorName(err)});
+            std.log.warn("Failed to estimate maximal depth of the network with loop: {s}", .{@errorName(err)});
             return 1;
         };
         if (net_depth == 0) {
             // possibly disconnected - return minimal fitness score
-            std.log.err("Failed to estimate maximal depth of the network with loop.\nUsing default depth: {d}", .{net_depth});
+            std.log.warn("Failed to estimate maximal depth of the network with loop.\nUsing default depth: {d}", .{net_depth});
             // logger.err("Failed to estimate maximal depth of the network with loop.\nUsing default depth: {d}", .{net_depth}, @src());
             return 1;
         }
@@ -124,12 +125,12 @@ const CartPoleGenerationEvaluator = struct {
 
             // activate the network based on the input
             const res = net.forwardSteps(allocator, net_depth) catch |err| {
-                std.log.err("Failed to activate Network, reason: {s}", .{@errorName(err)});
+                std.log.warn("Failed to activate Network, reason: {s}", .{@errorName(err)});
                 return 1;
             };
             if (!res) {
                 // if it loops, exit returning only fitness of 1 step
-                std.log.err("Failed to activate Network!", .{});
+                std.log.warn("Failed to activate Network!", .{});
                 // logger.err("Failed to activate Network!", .{}, @src());
                 return 1;
             }
@@ -194,12 +195,116 @@ const CartPoleGenerationEvaluator = struct {
     }
 };
 
-pub fn main(init: std.process.Init) !void {
-    // var gpa = std.heap.DebugAllocator(.{}){};
-    // defer std.debug.assert(gpa.deinit() == .ok);
-    // const allocator = gpa.allocator();
+/// Parallel version of `CartPoleGenerationEvaluator` (goNEAT `cartPoleParallelGenerationEvaluator`): the
+/// organisms of a generation are evaluated by a pool of `max_workers` workers.
+const CartPoleParallelGenerationEvaluator = struct {
+    base: CartPoleGenerationEvaluator,
+    /// The maximal number of concurrent workers.
+    max_workers: usize = 50,
 
-    const allocator = std.heap.smp_allocator;
+    /// Shared state of the workers evaluating one generation.
+    const WorkerCtx = struct {
+        organisms: []*Organism,
+        /// The winner flag of each organism, by index in `organisms`.
+        winners: []bool,
+        /// The index of the next organism to evaluate (Go's jobs channel).
+        next: std.atomic.Value(usize) = .init(0),
+        mu: std.Io.Mutex = .init,
+        /// The first error returned by a worker, if any.
+        err: ?anyerror = null,
+    };
+
+    fn worker(self: *CartPoleParallelGenerationEvaluator, allocator: std.mem.Allocator, io: std.Io, seed: u64, ctx: *WorkerCtx) std.Io.Cancelable!void {
+        // std.Random is not thread safe, so each worker gets its own PRNG seeded from the shared one
+        // (goNEAT's workers share the global, goroutine-safe `rand`).
+        var prng = std.Random.DefaultPrng.init(seed);
+        while (true) {
+            const i = ctx.next.fetchAdd(1, .monotonic);
+            if (i >= ctx.organisms.len) return;
+            ctx.winners[i] = self.base.orgEval(allocator, prng.random(), ctx.organisms[i]) catch |err| {
+                try ctx.mu.lock(io);
+                defer ctx.mu.unlock(io);
+                if (ctx.err == null) ctx.err = err;
+                return;
+            };
+        }
+    }
+
+    pub fn generationEvaluate(self: *CartPoleParallelGenerationEvaluator, allocator: std.mem.Allocator, io: std.Io, rand: std.Random, opts: *Options, pop: *Population, epoch: *Generation) !void {
+        const organisms = pop.organisms.items;
+        // as goNEAT's organism mapping, refuse duplicate genome IDs
+        var ids: std.AutoHashMapUnmanaged(i64, void) = .empty;
+        defer ids.deinit(allocator);
+        for (organisms) |org| {
+            const gop = try ids.getOrPut(allocator, org.genotype.id);
+            if (gop.found_existing) {
+                std.log.err("organism with {d} already exists in mapping", .{org.genotype.id});
+                return error.DuplicateOrganismId;
+            }
+        }
+
+        const winners = try allocator.alloc(bool, organisms.len);
+        defer allocator.free(winners);
+        @memset(winners, false);
+        var ctx: WorkerCtx = .{ .organisms = organisms, .winners = winners };
+
+        const workers = @max(self.max_workers, 1);
+        const seeds = try allocator.alloc(u64, workers);
+        defer allocator.free(seeds);
+        for (seeds) |*seed| seed.* = rand.int(u64);
+
+        // create pool of workers
+        var group: std.Io.Group = .init;
+        for (seeds) |seed| {
+            group.concurrent(io, worker, .{ self, allocator, io, seed, &ctx }) catch {
+                // concurrency unavailable, fallback to async
+                group.async(io, worker, .{ self, allocator, io, seed, &ctx });
+            };
+        }
+        // wait for evaluation results
+        try group.await(io);
+        if (ctx.err) |err| return err;
+
+        // goNEAT reads the results in the order the workers finish; here they are read in population order
+        for (organisms, winners) |org, winner| {
+            if (winner and (epoch.champion == null or org.fitness > epoch.champion.?.fitness)) {
+                epoch.solved = true;
+                epoch.winner_nodes = org.genotype.nodes.len;
+                epoch.winner_genes = @as(usize, @intCast(org.genotype.extrons()));
+                epoch.winner_evals = opts.pop_size * epoch.id + @as(usize, @intCast(org.genotype.id));
+                epoch.champion = org;
+                org.is_winner = true;
+            }
+        }
+
+        // Fill statistics about current epoch
+        try epoch.fillPopulationStatistics(allocator, pop);
+
+        if (epoch.solved) {
+            // print winner organism's statistics
+            var org: *Organism = epoch.champion.?;
+            const depth = try (try org.getPhenotype(allocator)).maxActivationDepthCapped(0);
+            std.log.debug("Activation depth of the winner: {d}\n", .{depth});
+        }
+    }
+};
+
+/// The experiments this example runs (goNEAT executor's `-experiment` values).
+const ExperimentName = enum { cart_pole, cart_pole_parallel };
+
+/// The command line options: `--experiment <cart_pole|cart_pole_parallel>` and `--max_workers <n>`.
+const BuildOptions = struct {
+    experiment: ExperimentName = .cart_pole,
+    /// The maximum number of concurrent workers (goNEAT executor's `-max_workers`, default 50).
+    max_workers: usize = 50,
+};
+
+pub fn main(init: std.process.Init) !void {
+    const allocator = init.gpa;
+    const cli_args = try argsParser.parseForCurrentProcess(BuildOptions, init, .print);
+    defer cli_args.deinit();
+    const cli = cli_args.options;
+
     var opts: *Options = try Options.readOptions(allocator, init.io, "data/pole1_1000.neat");
     defer opts.deinit(allocator);
 
@@ -215,11 +320,57 @@ pub fn main(init: std.process.Init) !void {
     init.io.random(&seed);
     var prng = std.Random.DefaultPrng.init(std.mem.readInt(u64, &seed, .little));
 
-    var cartpole_evaluator: CartPoleGenerationEvaluator = .{};
-
-    const evaluator = GenerationEvaluator.init(&cartpole_evaluator);
+    // goNEAT's executor runs cart_pole with 1'500'000 balancing steps to win (its test uses 500'000)
+    const base: CartPoleGenerationEvaluator = .{ .random_start = true, .win_balance_steps = 1500000 };
+    var cartpole_evaluator = base;
+    var parallel_evaluator: CartPoleParallelGenerationEvaluator = .{ .base = base, .max_workers = cli.max_workers };
+    const evaluator = switch (cli.experiment) {
+        .cart_pole => GenerationEvaluator.init(&cartpole_evaluator),
+        .cart_pole_parallel => GenerationEvaluator.init(&parallel_evaluator),
+    };
 
     try experiment.execute(allocator, init.io, prng.random(), opts, start_genome, evaluator, null);
 
     // var res = experiment.avgWinnerStats();
+}
+
+fn expectInRange(value: f64, min: f64, max: f64) !void {
+    try std.testing.expect(value >= min and value <= max);
+}
+
+fn countSolvedTrials(experiment: *Experiment) usize {
+    var solved: usize = 0;
+    for (experiment.trials.items) |t| {
+        if (t.solved()) solved += 1;
+    }
+    return solved;
+}
+
+// The integration test running over multiple iterations (goNEAT `TestCartPoleGenerationEvaluator_GenerationEvaluate`).
+test "CartPole generation evaluator" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var opts: *Options = try Options.readOptions(allocator, io, "data/pole1_1000.neat");
+    defer opts.deinit(allocator);
+    var start_genome = try Genome.readFromFile(allocator, io, "data/pole1startgenes");
+    defer start_genome.deinit(allocator);
+
+    opts.num_runs = 100;
+    var experiment = try Experiment.init(allocator, 0);
+    defer experiment.deinit(allocator);
+
+    var cartpole_evaluator: CartPoleGenerationEvaluator = .{ .random_start = true, .win_balance_steps = 500000 };
+    // the numbers will be different every time we run
+    var prng = std.Random.DefaultPrng.init(std.testing.random_seed);
+    try experiment.execute(allocator, io, prng.random(), opts, start_genome, GenerationEvaluator.init(&cartpole_evaluator), null);
+
+    // Find winner statistics
+    const stats = experiment.avgWinnerStats();
+    try expectInRange(stats.avg_nodes, 7, 10);
+    try expectInRange(stats.avg_genes, 10, 20);
+    const max_evals: f64 = @floatFromInt(opts.pop_size * opts.num_generations);
+    try std.testing.expect(stats.avg_evals < max_evals);
+
+    const solved = countSolvedTrials(experiment);
+    try std.testing.expect(solved > 0);
 }

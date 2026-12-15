@@ -6,6 +6,7 @@ const NodeActivationType = @import("../math/activations.zig").NodeActivationType
 const Solver = @import("solver.zig");
 const NodeNeuronType = @import("root.zig").NodeNeuronType;
 const Graph = @import("../graph/root.zig").Graph;
+const printPath = @import("utils.zig").printPath;
 const NNode = @import("nnode.zig").NNode;
 const FastNetworkLink = @import("fast_network.zig").FastNetworkLink;
 const FastControlNode = @import("fast_network.zig").FastControlNode;
@@ -536,6 +537,12 @@ pub const Network = struct {
     /// Calculates maximal activation depth and optionally prints the examined activation paths
     /// to the provided writer. It is intended only for modular Networks.
     pub fn maxActivationDepthModular(self: *Network, allocator: std.mem.Allocator, rand: std.Random) !i64 {
+        return self.maxActivationDepthModularWithWriter(allocator, rand, null);
+    }
+
+    /// Same as `maxActivationDepthModular`, but when `writer` is not null every examined path
+    /// is printed into it (goNEAT's `maxActivationDepthModular(w)`).
+    pub fn maxActivationDepthModularWithWriter(self: *Network, allocator: std.mem.Allocator, rand: std.Random, writer: ?*std.Io.Writer) !i64 {
         var all_paths = self.graph.johnsonAllPaths(allocator, rand) catch try self.graph.floydWarshall(allocator);
         defer all_paths.deinit(allocator);
         var max: usize = 0;
@@ -544,6 +551,9 @@ pub const Network = struct {
                 var paths = try all_paths.allBetween(allocator, in.id, out.id);
                 defer paths.deinit(allocator);
                 if (paths.paths) |p| {
+                    if (writer) |w| {
+                        try printPath(w, paths.paths);
+                    }
                     // iterate over returned paths and find the one with maximal length
                     for (p.items) |pi| {
                         const l = pi.items.len - 1; // to exclude input node
@@ -552,6 +562,9 @@ pub const Network = struct {
                         }
                     }
                 }
+            }
+            if (writer) |w| {
+                try w.writeAll("---------------\n");
             }
         }
         return @as(i64, @intCast(max));

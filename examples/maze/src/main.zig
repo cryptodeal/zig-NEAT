@@ -3,6 +3,7 @@ const env = @import("environment.zig");
 const std = @import("std");
 const ns = @import("maze_ns.zig");
 const obj = @import("maze_obj.zig");
+const safe = @import("maze_safe.zig");
 const argsParser = @import("args");
 const zig_neat = @import("zigNEAT");
 
@@ -14,11 +15,17 @@ const GenerationEvaluator = zig_neat.experiment.GenerationEvaluator;
 const TrialRunObserver = zig_neat.experiment.TrialRunObserver;
 const MazeNsGenerationEvaluator = ns.MazeNsGenerationEvaluator;
 const MazeObjectiveEvaluator = obj.MazeObjectiveEvaluator;
+const MazeSafeEvaluator = safe.MazeSafeEvaluator;
 
 const BuildOptions = struct {
     out: []const u8 = "out",
     context: []const u8 = "data/maze.neat",
     genome: []const u8 = "data/mazestartgenes",
+    /// The objective functions seed genome for the SAFE experiment (goNEAT_NS `-safe_genome`).
+    safe_genome: []const u8 = "data/safeobjfuncstartgenes",
+    /// The SAFE objective functions population options (goNEAT_NS `-safe_context`, converted from
+    /// `safe.yml` to JSON, since zig-NEAT's `.neat` format can't hold the node activators list).
+    safe_context: []const u8 = "data/safe.json",
     maze: []const u8 = "data/medium_maze.txt",
     experiment: ExpType = .maze_ns,
     timesteps: usize = 400,
@@ -29,14 +36,10 @@ const BuildOptions = struct {
     exit_range: f64 = 5,
 };
 
-const ExpType = enum { maze_ns, maze_obj };
+const ExpType = enum { maze_ns, maze_obj, maze_safe };
 
 pub fn main(init: std.process.Init) !void {
-    // var gpa = std.heap.DebugAllocator(.{}){};
-    // defer std.debug.assert(gpa.deinit() == .ok);
-    // const allocator = gpa.allocator();
-
-    const allocator = std.heap.smp_allocator;
+    const allocator = init.gpa;
     const cli_args = try argsParser.parseForCurrentProcess(BuildOptions, init, .print);
     defer cli_args.deinit();
 
@@ -79,6 +82,12 @@ pub fn main(init: std.process.Init) !void {
     // TODO: var obj_eval:
     var ns_eval: MazeNsGenerationEvaluator = undefined;
     var obj_eval: MazeObjectiveEvaluator = undefined;
+    var safe_eval: ?MazeSafeEvaluator = null;
+    defer if (safe_eval) |*se| se.deinit(allocator);
+    var safe_genome: ?*Genome = null;
+    defer if (safe_genome) |g| g.deinit(allocator);
+    var safe_options: ?*Options = null;
+    defer if (safe_options) |o| o.deinit(allocator);
     var evaluator: GenerationEvaluator = undefined;
     var trial_observer: TrialRunObserver = undefined;
     if (cli_args.options.experiment == .maze_ns) {
@@ -99,6 +108,13 @@ pub fn main(init: std.process.Init) !void {
         };
         evaluator = .init(&obj_eval);
         trial_observer = .init(&obj_eval);
+    } else if (cli_args.options.experiment == .maze_safe) {
+        // load the objective functions population seed genome and options (goNEAT_NS `createSafeEvaluator`)
+        safe_genome = try Genome.readFromFile(allocator, init.io, cli_args.options.safe_genome);
+        safe_options = try Options.fromJson(allocator, init.io, cli_args.options.safe_context);
+        safe_eval = try MazeSafeEvaluator.init(allocator, prng.random(), cli_args.options.out, environment, safe_genome.?, safe_options.?, cli_args.options.species_target, cli_args.options.species_adjust_freq);
+        evaluator = .init(&safe_eval.?);
+        trial_observer = .init(&safe_eval.?);
     } else {
         std.log.debug("Unsupported experiment name requested: {s}\n", .{@tagName(cli_args.options.experiment)});
     }
@@ -110,4 +126,5 @@ test {
     _ = @import("common.zig");
     _ = @import("environment.zig");
     _ = @import("maze_data_store.zig");
+    _ = @import("maze_safe.zig");
 }

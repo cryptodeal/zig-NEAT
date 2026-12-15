@@ -17,6 +17,10 @@ pub const FastModularNetworkSolver = @import("fast_network.zig").FastModularNetw
 pub const FastNetworkLink = @import("fast_network.zig").FastNetworkLink;
 /// A Control Node in the `FastModularNetworkSolver` implementation.
 pub const FastControlNode = @import("fast_network.zig").FastControlNode;
+/// Prints all paths used to find the maximal activation depth of a Network.
+pub const printAllActivationDepthPaths = @import("utils.zig").printAllActivationDepthPaths;
+/// Prints the given graph paths, one per line.
+pub const printPath = @import("utils.zig").printPath;
 
 /// NodeType defines the type of NNode to create.
 pub const NodeType = enum(u8) {
@@ -56,8 +60,9 @@ pub fn neuronTypeName(neuron_type: NodeNeuronType) []const u8 {
     };
 }
 
-/// Returns neuron node type from its name.
-pub fn neuronTypeByName(name: []const u8) NodeNeuronType {
+/// Returns neuron node type from its name. Returns error.UnknownNeuronTypeName
+/// for an unknown name.
+pub fn neuronTypeByName(name: []const u8) error{UnknownNeuronTypeName}!NodeNeuronType {
     if (std.mem.eql(u8, name, "HIDN")) {
         return .hidden;
     }
@@ -73,7 +78,7 @@ pub fn neuronTypeByName(name: []const u8) NodeNeuronType {
     if (std.mem.eql(u8, name, "BIAS")) {
         return .bias;
     }
-    unreachable;
+    return error.UnknownNeuronTypeName;
 }
 
 /// Used to calculate activation for specified neuron node based on it's activation_type
@@ -121,10 +126,11 @@ test "neuronTypeName" {
 }
 
 test "neuronTypeByName" {
-    try std.testing.expectEqual(NodeNeuronType.hidden, neuronTypeByName("HIDN"));
-    try std.testing.expectEqual(NodeNeuronType.input, neuronTypeByName("INPT"));
-    try std.testing.expectEqual(NodeNeuronType.output, neuronTypeByName("OUTP"));
-    try std.testing.expectEqual(NodeNeuronType.bias, neuronTypeByName("BIAS"));
+    try std.testing.expectEqual(NodeNeuronType.hidden, try neuronTypeByName("HIDN"));
+    try std.testing.expectEqual(NodeNeuronType.input, try neuronTypeByName("INPT"));
+    try std.testing.expectEqual(NodeNeuronType.output, try neuronTypeByName("OUTP"));
+    try std.testing.expectEqual(NodeNeuronType.bias, try neuronTypeByName("BIAS"));
+    try std.testing.expectError(error.UnknownNeuronTypeName, neuronTypeByName("UNKNOWN"));
 }
 
 test "activateNode" {
@@ -175,4 +181,5 @@ test {
     _ = @import("link.zig");
     _ = @import("network.zig");
     _ = @import("nnode.zig");
+    _ = @import("utils.zig");
 }

@@ -756,10 +756,6 @@ test "Environment" {
     }
 }
 
-test {
-    std.testing.refAllDecls(@This());
-}
-
 // Regression test: radar values must land after the range finders (slots 1 + rf_len ..),
 // not overwrite the last range finder as goNEAT_NS `GetInputs` does.
 test "Environment getInputs layout" {

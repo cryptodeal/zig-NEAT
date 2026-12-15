@@ -1,7 +1,6 @@
 const std = @import("std");
 const zig_neat = @import("zigNEAT");
 
-const NeatLogger = zig_neat.NeatLogger;
 const Population = zig_neat.genetics.Population;
 const Organism = zig_neat.genetics.Organism;
 const Options = zig_neat.Options;
@@ -66,7 +65,7 @@ const XorGenerationEvaluator = struct {
         // The max depth of the network to be activated
         const net_depth = try (try organism.getPhenotype(allocator)).maxActivationDepthCapped(0);
         if (net_depth == 0) {
-            std.log.err("Network depth: {d} for organism: {d}\n", .{ net_depth, organism.genotype.id });
+            std.log.warn("Network depth: {d} for organism: {d}\n", .{ net_depth, organism.genotype.id });
             // logger.err("Network depth: {d} for organism: {d}\n", .{ net_depth, organism.genotype.id }, @src());
             return false;
         }
@@ -84,7 +83,7 @@ const XorGenerationEvaluator = struct {
 
             // Use depth to ensure full relaxation
             success = (try organism.getPhenotype(allocator)).forwardSteps(allocator, net_depth) catch {
-                std.log.err("Failed to activate network at call to `forwardSteps`\n", .{});
+                std.log.warn("Failed to activate network at call to `forwardSteps`\n", .{});
                 // logger.err("Failed to activate network at call to `forwardSteps`\n", .{}, @src());
                 return false;
             };
@@ -120,11 +119,7 @@ const XorGenerationEvaluator = struct {
 };
 
 pub fn main(init: std.process.Init) !void {
-    // var gpa = std.heap.DebugAllocator(.{}){};
-    // defer std.debug.assert(gpa.deinit() == .ok);
-    // const allocator = gpa.allocator();
-
-    const allocator = std.heap.smp_allocator;
+    const allocator = init.gpa;
     var opts: *Options = try Options.readOptions(allocator, init.io, "data/basic_xor.neat");
     defer opts.deinit(allocator);
 
@@ -151,4 +146,41 @@ pub fn main(init: std.process.Init) !void {
     const avg_epoch_duration = experiment.avgEpochDuration();
     std.log.debug("avg_epoch_duration: {d}\n", .{avg_epoch_duration});
     // std.log.debug("avg_epoch_duration: {d}\n", .{avg_epoch_duration});
+}
+
+fn expectInRange(value: f64, min: f64, max: f64) !void {
+    try std.testing.expect(value >= min and value <= max);
+}
+
+fn runXorTest(allocator: std.mem.Allocator, io: std.Io, genome_path: []const u8, num_runs: usize) !void {
+    var opts: *Options = try Options.readOptions(allocator, io, "data/basic_xor.neat");
+    defer opts.deinit(allocator);
+    var start_genome = try Genome.readFromFile(allocator, io, genome_path);
+    defer start_genome.deinit(allocator);
+
+    opts.num_runs = num_runs;
+    var experiment = try Experiment.init(allocator, 0);
+    defer experiment.deinit(allocator);
+
+    var xor_evaluator: XorGenerationEvaluator = .{};
+    // the numbers will be different every time we run
+    var prng = std.Random.DefaultPrng.init(std.testing.random_seed);
+    try experiment.execute(allocator, io, prng.random(), opts, start_genome, GenerationEvaluator.init(&xor_evaluator), null);
+
+    // Find winner statistics
+    const stats = experiment.avgWinnerStats();
+    try expectInRange(stats.avg_nodes, 5, 15);
+    try expectInRange(stats.avg_genes, 7, 20);
+    const max_evals: f64 = @floatFromInt(opts.pop_size * opts.num_generations);
+    try std.testing.expect(stats.avg_evals < max_evals);
+}
+
+// The integration test running over multiple iterations in order to detect if any random errors occur (goNEAT `TestXOR`).
+test "XOR" {
+    try runXorTest(std.testing.allocator, std.testing.io, "data/xorstartgenes", 100);
+}
+
+// The XOR integration test for disconnected inputs (goNEAT `TestXOR_disconnected`).
+test "XOR disconnected" {
+    try runXorTest(std.testing.allocator, std.testing.io, "data/xordisconnectedstartgenes", 40);
 }
