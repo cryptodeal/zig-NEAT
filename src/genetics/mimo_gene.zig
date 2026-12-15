@@ -167,7 +167,7 @@ pub const MIMOControlGene = struct {
 
     /// Formats MIMOControlGene for printing to writer.
     pub fn format(self: MIMOControlGene, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-        return writer.print("[MIMO Gene INNOV ({d}, {d:.3}) {s} control node: {any}]", .{
+        return writer.print("[MIMO Gene INNOV ({d}, {d:.3}) {s} control node: {f}]", .{
             self.innovation_num,
             self.mutation_num,
             if (!self.is_enabled) " -DISABLED-" else "",

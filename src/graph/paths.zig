@@ -3,6 +3,7 @@ const utils = @import("utils.zig");
 
 const getInfValue = utils.getInfValue;
 const IdxMapType = utils.IdxMapType;
+const idEql = utils.idEql;
 
 pub fn Between(comptime WeightType: type, comptime NodeType: type) type {
     return struct {
@@ -86,21 +87,27 @@ pub fn PathTo(comptime WeightType: type, comptime NodeType: type) type {
     };
 }
 
+/// Single-source shortest-path tree. `dist` and `prev` are indexed by the nodes' dense index
+/// (`Node.index`) in the graph that created it; `nodes` (borrowed from that graph, not owned)
+/// maps ids to nodes.
 pub fn Shortest(comptime WeightType: type, comptime IdType: type, comptime NodeType: type) type {
+    const Inf_Val = getInfValue(WeightType);
+
     return struct {
-        const DistType = if (IdType == []const u8) std.StringHashMapUnmanaged(WeightType) else std.AutoHashMapUnmanaged(IdType, WeightType);
-        const PrevType = if (IdType == []const u8) std.StringHashMapUnmanaged(*NodeType) else std.AutoHashMapUnmanaged(IdType, *NodeType);
         const VerticesMap = if (IdType == []const u8) ?std.StringHashMapUnmanaged(*NodeType) else ?std.AutoHashMapUnmanaged(IdType, *NodeType);
 
         src: *NodeType,
         nodes: VerticesMap,
-        dist: DistType,
-        prev: PrevType,
+        /// Distance from `src` to each node, indexed by `Node.index`.
+        dist: []WeightType,
+        /// Predecessor of each node on its shortest path from `src`, indexed by `Node.index`.
+        prev: []?*NodeType,
         has_negative_cycle: bool = false,
 
         const Self = @This();
 
-        pub fn init(allocator: std.mem.Allocator, src: *NodeType, dist: DistType, prev: PrevType, vertices: VerticesMap) !*Self {
+        /// Takes ownership of `dist` and `prev`.
+        pub fn init(allocator: std.mem.Allocator, src: *NodeType, dist: []WeightType, prev: []?*NodeType, vertices: VerticesMap) !*Self {
             const self: *Self = try allocator.create(Self);
             self.* = .{
                 .src = src,
@@ -112,8 +119,8 @@ pub fn Shortest(comptime WeightType: type, comptime IdType: type, comptime NodeT
         }
 
         pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
-            self.dist.deinit(allocator);
-            self.prev.deinit(allocator);
+            allocator.free(self.dist);
+            allocator.free(self.prev);
             allocator.destroy(self);
         }
 
@@ -121,26 +128,31 @@ pub fn Shortest(comptime WeightType: type, comptime IdType: type, comptime NodeT
             return self.src;
         }
 
+        /// Returns the weight of the shortest path from `src` to `dst`; "infinity"
+        /// (`utils.getInfValue`) if `dst` is unreachable or not in the graph (as gonum's `WeightTo`).
         pub fn weightTo(self: *Self, dst: IdType) WeightType {
-            return self.dist.get(dst).?;
+            const node = self.nodes.?.get(dst) orelse return Inf_Val;
+            return self.dist[node.index];
         }
 
         pub fn pathTo(self: *Self, allocator: std.mem.Allocator, dst: IdType) !*PathTo(WeightType, NodeType) {
-            var path: std.ArrayList(*NodeType) = .empty;
-            if (!self.nodes.?.contains(dst)) {
+            var dest = self.nodes.?.get(dst) orelse {
                 std.log.debug("Vertice not found in graph\n", .{});
                 return error.VertexNotFound;
-            }
-            var dest = self.nodes.?.get(dst).?;
-            const from_n = self.nodes.?.get(self.src.id).?;
+            };
+            const dst_index = dest.index;
+            var path: std.ArrayList(*NodeType) = .empty;
+            // unreachable: no path, at an infinite weight (as gonum's `To`)
+            if (dest != self.src and self.prev[dst_index] == null) return .init(allocator, &path, Inf_Val);
+            errdefer path.deinit(allocator);
             try path.append(allocator, dest);
             // var weight: WeightType = 99999999;
             // TODO (@cryptodeal): verify that we actually need to check for negative cycles
             // previously implementation typed `n: u32`, which makes `n < 0` impossible. Fixed
             // this bug, but the `n < 0` check might be unreachable?
             var n: i64 = @intCast(self.nodes.?.count());
-            while (dest.id != from_n.id) {
-                dest = self.prev.get(dest.id).?;
+            while (dest != self.src) {
+                dest = self.prev[dest.index].?;
                 try path.append(allocator, dest);
                 if (n < 0) {
                     std.log.debug("path: unexpected negative cycle\n", .{});
@@ -149,7 +161,7 @@ pub fn Shortest(comptime WeightType: type, comptime IdType: type, comptime NodeT
                 n -= 1;
             }
             std.mem.reverse(*NodeType, path.items);
-            return .init(allocator, &path, self.dist.get(dst).?);
+            return .init(allocator, &path, self.dist[dst_index]);
         }
     };
 }
@@ -200,62 +212,125 @@ pub fn AllShortest(comptime IdType: type, comptime WeightType: type, comptime No
     return struct {
         N: usize,
         nodes: []*NodeType,
+        /// `dist[i][j]` is the weight of the shortest path from `nodes[i]` to `nodes[j]`
+        /// (the rows are slices of one contiguous buffer).
         dist: [][]WeightType,
         index_of: IdxMapType(IdType),
+        /// Intermediate nodes of the shortest paths from `nodes[src]` to `nodes[dst]`, at
+        /// `src + dst * N`. The lists are allocated from `arena`.
         next: []?std.ArrayList(usize),
         forward: bool,
+        /// Backs the lists in `next`: there can be one list per pair of nodes, so allocating
+        /// them from an arena is much cheaper than one allocation (and free) each.
+        arena: std.heap.ArenaAllocator.State = .init,
 
         const Self = @This();
 
         pub fn init(allocator: std.mem.Allocator, N: usize, forward: bool) !*Self {
             const self: *Self = try allocator.create(Self);
+            errdefer allocator.destroy(self);
+            const nodes = try allocator.alloc(*NodeType, N);
+            errdefer allocator.free(nodes);
+            const dist = try allocator.alloc([]WeightType, N);
+            errdefer allocator.free(dist);
+            const dist_buf = try allocator.alloc(WeightType, N * N);
+            errdefer allocator.free(dist_buf);
+            const next = try allocator.alloc(?std.ArrayList(usize), N * N);
+            @memset(dist_buf, Inf_Val);
+            for (dist, 0..) |*d, i| d.* = dist_buf[i * N ..][0..N];
+            @memset(next, null);
             self.* = .{
-                .nodes = try allocator.alloc(*NodeType, N),
-                .dist = try allocator.alloc([]WeightType, N),
+                .nodes = nodes,
+                .dist = dist,
                 .N = N,
                 .index_of = .empty,
-                .next = try allocator.alloc(?std.ArrayList(usize), N * N),
+                .next = next,
                 .forward = forward,
             };
-            for (self.dist) |*d| {
-                d.* = try allocator.alloc(WeightType, N);
-                @memset(d.*, Inf_Val);
-            }
-            @memset(self.next, null);
             return self;
         }
 
         pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
-            for (self.dist) |arr| allocator.free(arr);
+            if (self.dist.len > 0) allocator.free(self.dist[0].ptr[0 .. self.N * self.N]);
             allocator.free(self.dist);
-            for (0..self.next.len) |i| if (self.next[i]) |*arr| arr.deinit(allocator);
+            self.arena.promote(allocator).deinit();
             allocator.free(self.next);
             allocator.free(self.nodes);
             self.index_of.deinit(allocator);
             allocator.destroy(self);
         }
 
+        /// Returns the intermediate nodes stored for `src` -> `dst` (borrowed, not copied).
+        fn nextAt(self: *const Self, src: usize, dst: usize) []usize {
+            return if (self.next[src + dst * self.nodes.len]) |og| og.items else &.{};
+        }
+
+        /// Returns a copy of the intermediate nodes stored for `src` -> `dst`; owned by the caller.
         pub fn at(self: *Self, allocator: std.mem.Allocator, src: usize, dst: usize) ![]usize {
             if (self.next[src + dst * self.nodes.len]) |og| {
                 return allocator.dupe(usize, og.items);
             } else return &.{};
         }
 
-        pub fn set(self: *Self, allocator: std.mem.Allocator, src: usize, dst: usize, wt: WeightType, mid: []usize) void {
+        /// Takes ownership of `mid`, which must have been allocated with `allocator`.
+        pub fn set(self: *Self, allocator: std.mem.Allocator, src: usize, dst: usize, wt: WeightType, mid: []usize) !void {
+            defer allocator.free(mid);
+            try self.replaceNext(allocator, src + dst * self.nodes.len, mid);
             self.dist[src][dst] = wt;
-            if (self.next[src + dst * self.nodes.len]) |*v| {
-                v.deinit(allocator);
-            }
-            self.next[src + dst * self.nodes.len] = .fromOwnedSlice(mid);
         }
 
+        /// Replaces the contents of the list at `next[idx]` (created if needed) with `mid`.
+        /// `mid` must not be the list's own items.
+        fn replaceNext(self: *Self, allocator: std.mem.Allocator, idx: usize, mid: []const usize) !void {
+            var arena = self.arena.promote(allocator);
+            defer self.arena = arena.state;
+            const entry = &self.next[idx];
+            if (entry.* == null) entry.* = .empty;
+            const list = &entry.*.?;
+            list.clearRetainingCapacity();
+            try list.ensureTotalCapacityPrecise(arena.allocator(), mid.len);
+            list.appendSliceAssumeCapacity(mid);
+        }
+
+        /// Same as `set(allocator, src, dst, wt, &.{k})` with a newly allocated `{k}`, but
+        /// reuses the memory already held for `src` -> `dst`.
+        pub fn setSingle(self: *Self, allocator: std.mem.Allocator, src: usize, dst: usize, wt: WeightType, k: usize) !void {
+            try self.replaceNext(allocator, src + dst * self.nodes.len, &.{k});
+            self.dist[src][dst] = wt;
+        }
+
+        /// Same as `set(allocator, src, dst, wt, try at(allocator, from_src, from_dst))`, but
+        /// reuses the memory already held for `src` -> `dst`.
+        pub fn setCopy(self: *Self, allocator: std.mem.Allocator, src: usize, dst: usize, wt: WeightType, from_src: usize, from_dst: usize) !void {
+            const idx = src + dst * self.nodes.len;
+            const from_idx = from_src + from_dst * self.nodes.len;
+            // copying a list onto itself changes nothing
+            if (idx != from_idx) try self.replaceNext(allocator, idx, self.nextAt(from_src, from_dst));
+            self.dist[src][dst] = wt;
+        }
+
+        /// Adds the nodes of `mid` not yet in the list for `src` -> `dst` to it. `mid` must not
+        /// be that list's own items.
         pub fn add(self: *Self, allocator: std.mem.Allocator, src: usize, dst: usize, mid: []const usize) !void {
+            var arena = self.arena.promote(allocator);
+            defer self.arena = arena.state;
             loop: for (mid) |k| {
                 for (self.next[src + dst * self.nodes.len].?.items) |v| {
                     if (k == v) continue :loop;
                 }
-                try self.next[src + dst * self.nodes.len].?.append(allocator, k);
+                try self.next[src + dst * self.nodes.len].?.append(arena.allocator(), k);
             }
+        }
+
+        /// Same as `add(allocator, src, dst, try at(allocator, from_src, from_dst))`, without
+        /// copying the intermediate nodes of `from_src` -> `from_dst`.
+        pub fn addFrom(self: *Self, allocator: std.mem.Allocator, src: usize, dst: usize, from_src: usize, from_dst: usize) !void {
+            // adding a list to itself changes nothing
+            if (src == from_src and dst == from_dst) return;
+            const from_list = self.next[from_src + from_dst * self.nodes.len] orelse return;
+            // `from_list` is a copy of the list header, so its items stay valid while
+            // appending to the (distinct) destination list
+            try self.add(allocator, src, dst, from_list.items);
         }
 
         pub fn weight(self: *Self, src: IdType, dst: IdType) WeightType {
@@ -270,11 +345,13 @@ pub fn AllShortest(comptime IdType: type, comptime WeightType: type, comptime No
         pub fn between(self: *Self, allocator: std.mem.Allocator, rand: std.Random, src: IdType, dst: IdType) !*Between(WeightType, NodeType) {
             var from = self.index_of.get(src);
             var to = self.index_of.get(dst);
-            const test_path = try self.at(allocator, from.?, to.?);
-            defer allocator.free(test_path);
-            if (from == null or to == null or test_path.len == 0) {
-                if (src == dst) {
+            if (from == null or to == null or self.nextAt(from.?, to.?).len == 0) {
+                if (idEql(IdType, src, dst)) {
+                    // gonum returns a path of a new node for an id not in the graph; there is no
+                    // node to return here, so the path is null (with gonum's weight and uniqueness)
+                    if (from == null) return .init(allocator, null, 0, true);
                     var path: std.ArrayList(*NodeType) = .empty;
+                    errdefer path.deinit(allocator);
                     try path.append(allocator, self.nodes[from.?]);
                     return .init(allocator, path, 0, true);
                 }
@@ -300,13 +377,13 @@ pub fn AllShortest(comptime IdType: type, comptime WeightType: type, comptime No
             }
 
             var path: std.ArrayList(*NodeType) = .empty;
+            errdefer path.deinit(allocator);
             try path.append(allocator, n);
             var unique = true;
 
             var next: usize = undefined;
             while (from.? != to.?) {
-                const c = try self.at(allocator, from.?, to.?);
-                defer allocator.free(c);
+                const c = self.nextAt(from.?, to.?);
                 if (c.len != 1) {
                     unique = false;
                     next = c[rand.uintLessThan(usize, c.len)];
@@ -315,8 +392,6 @@ pub fn AllShortest(comptime IdType: type, comptime WeightType: type, comptime No
                 }
                 if (seen[next] >= 0) {
                     try path.resize(allocator, @as(usize, @intCast(seen[next])));
-                    // TODO: verify next line is not necessary
-                    // path.items = path.items[0..seen[next]];
                 }
                 seen[next] = @as(i64, @intCast(path.items.len));
                 try path.append(allocator, self.nodes[next]);
@@ -342,11 +417,10 @@ pub fn AllShortest(comptime IdType: type, comptime WeightType: type, comptime No
             if (from == null or to == null) {
                 return res;
             }
-            const test_path = try self.at(allocator, from.?, to.?);
-            defer allocator.free(test_path);
-            if (test_path.len == 0) {
-                if (src == dst) {
+            if (self.nextAt(from.?, to.?).len == 0) {
+                if (idEql(IdType, src, dst)) {
                     var path: std.ArrayList(*NodeType) = .empty;
+                    errdefer path.deinit(allocator);
                     try path.append(allocator, self.nodes[from.?]);
                     try res.addPath(allocator, &path);
                     res.weight = 0;
@@ -359,48 +433,46 @@ pub fn AllShortest(comptime IdType: type, comptime WeightType: type, comptime No
             defer allocator.free(seen);
             @memset(seen, false);
 
-            var path: std.ArrayList(*NodeType) = .empty;
-            try path.append(allocator, n);
+            // a path visits every node at most once
+            var path: std.ArrayList(*NodeType) = try .initCapacity(allocator, self.N);
+            defer path.deinit(allocator);
+            path.appendAssumeCapacity(n);
+            if (self.forward) {
+                seen[from.?] = true;
+            } else {
+                seen[to.?] = true;
+            }
 
-            try self.allBetweenImpl(allocator, from.?, to.?, seen, path, res);
+            try self.allBetweenImpl(allocator, from.?, to.?, seen, &path, res);
 
             return res;
         }
 
-        /// Takes ownership of `path`: it is either stored in `res` (when a complete path was found)
-        /// or freed. Every branch gets its own copy of the path, as gonum's `append` does.
-        fn allBetweenImpl(self: *Self, allocator: std.mem.Allocator, from: usize, to: usize, seen: []bool, path: std.ArrayList(*NodeType), res: *AllBetween(WeightType, NodeType)) !void {
-            var owned_path = path;
-            if (self.forward) {
-                seen[from] = true;
-            } else {
-                seen[to] = true;
-            }
+        /// Depth-first walk over the intermediate nodes from `from` to `to`. `path` holds the
+        /// nodes walked so far and `seen` marks them; both are restored before returning, so
+        /// every branch sees the same state as gonum's per-branch copies. Complete paths are
+        /// copied into `res`.
+        fn allBetweenImpl(self: *Self, allocator: std.mem.Allocator, from: usize, to: usize, seen: []bool, path: *std.ArrayList(*NodeType), res: *AllBetween(WeightType, NodeType)) !void {
             if (from == to) {
-                if (!self.forward) std.mem.reverse(*NodeType, owned_path.items);
-                res.addPath(allocator, &owned_path) catch |err| {
-                    owned_path.deinit(allocator);
-                    return err;
-                };
+                var found: std.ArrayList(*NodeType) = try .initCapacity(allocator, path.items.len);
+                errdefer found.deinit(allocator);
+                found.appendSliceAssumeCapacity(path.items);
+                if (!self.forward) std.mem.reverse(*NodeType, found.items);
+                try res.addPath(allocator, &found);
                 return;
             }
-            defer owned_path.deinit(allocator);
 
-            const p_at = try self.at(allocator, from, to);
-            defer allocator.free(p_at);
-            const seen_work = try allocator.alloc(bool, self.N);
-            defer allocator.free(seen_work);
-            for (p_at) |n| {
+            for (self.nextAt(from, to)) |n| {
                 if (seen[n]) continue;
                 const src: usize = if (self.forward) n else from;
                 const dst: usize = if (self.forward) to else n;
-                @memcpy(seen_work, seen);
-                var next_path = try owned_path.clone(allocator);
-                next_path.append(allocator, self.nodes[n]) catch |err| {
-                    next_path.deinit(allocator);
-                    return err;
-                };
-                try self.allBetweenImpl(allocator, src, dst, seen_work, next_path, res);
+                seen[n] = true;
+                path.appendAssumeCapacity(self.nodes[n]);
+                defer {
+                    _ = path.pop();
+                    seen[n] = false;
+                }
+                try self.allBetweenImpl(allocator, src, dst, seen, path, res);
             }
         }
     };

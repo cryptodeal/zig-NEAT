@@ -211,7 +211,7 @@ pub const MappedEvolvableSubstrateLayout = struct {
             return index;
         };
 
-        std.log.debug("hidden node already exists at the position: {any}\n", .{position});
+        std.log.debug("hidden node already exists at the position: {f}\n", .{position});
         return error.HiddenNodeAlreadyExists;
     }
 

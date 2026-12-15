@@ -119,7 +119,7 @@ pub const Link = struct {
     // TODO (@cryptodeal): remove and use `format`
     pub fn string(self: *Link, allocator: std.mem.Allocator) ![]const u8 {
         var buffer: std.ArrayList(u8) = .empty;
-        try buffer.print(allocator, "[Link: ({any} <-> {any}), weight: {d:.3}, recurrent: {any}, time delayed: {any}]", .{
+        try buffer.print(allocator, "[Link: ({?f} <-> {?f}), weight: {d:.3}, recurrent: {any}, time delayed: {any}]", .{
             self.in_node,
             self.out_node,
             self.cxn_weight,

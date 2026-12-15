@@ -267,7 +267,7 @@ pub const Network = struct {
         var buffer: std.ArrayList(u8) = .empty;
         try buffer.print(allocator, "Network {s} with id {d} outputs: (", .{ self.name, self.id });
         for (self.outputs, 0..) |node, i| {
-            try buffer.print(allocator, "[Output #{d}: {any}] ", .{ i, node });
+            try buffer.print(allocator, "[Output #{d}: {f}] ", .{ i, node });
         }
         try buffer.append(allocator, ')');
         return buffer.toOwnedSlice(allocator);
@@ -278,7 +278,7 @@ pub const Network = struct {
         var buffer: std.ArrayList(u8) = .empty;
         try buffer.print(allocator, "Network {s} with id {d} inputs: (", .{ self.name, self.id });
         for (self.inputs, 0..) |node, i| {
-            try buffer.print(allocator, "[Input #{d}: {any}] ", .{ i, node });
+            try buffer.print(allocator, "[Input #{d}: {f}] ", .{ i, node });
         }
         try buffer.append(allocator, ')');
         return buffer.toOwnedSlice(allocator);

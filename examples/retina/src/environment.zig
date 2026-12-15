@@ -20,7 +20,7 @@ pub const Environment = struct {
         // check that provided visual objects has data points equal to the inputSize
         for (data_set) |o| {
             if (o.data.len != input_size) {
-                std.log.debug("all visual objects expected to have {d} data points, but found {d} at {any}\n", .{ input_size, o.data.len, o });
+                std.log.debug("all visual objects expected to have {d} data points, but found {d} at {f}\n", .{ input_size, o.data.len, o });
                 return error.InvalidVisualObjectDataLength;
             }
         }

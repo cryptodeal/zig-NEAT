@@ -500,7 +500,7 @@ const Cart2PoleGenerationEvaluator = struct {
 
         // DEBUG CHECK if organism is damaged
         if (!(cart_pole.non_markov_long and cart_pole.generalization_test) and org.checkChampionChildDamaged()) {
-            std.log.warn("ORGANISM DEGRADED:\n{any}", .{org.genotype});
+            std.log.warn("ORGANISM DEGRADED:\n{f}", .{org.genotype});
             // logger.warn("ORGANISM DEGRADED:\n{any}", .{org.genotype}, @src());
         }
 
