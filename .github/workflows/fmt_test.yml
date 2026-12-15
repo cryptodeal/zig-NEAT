@@ -12,22 +12,24 @@ jobs:
         with:
             version: 0.17.1
       - run: zig build test
-  examples:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-        example: [cart2pole, cartpole, maze, performance, retina, xor]
-    runs-on: ${{matrix.os}}
-    defaults:
-      run:
-        working-directory: examples/${{matrix.example}}
-    steps:
-      - uses: actions/checkout@v3
-      - uses: goto-bus-stop/setup-zig@v2
-        with:
-            version: 0.17.1
-      - run: zig build test -Doptimize=ReleaseSafe --summary all
+      - name: Test cart2pole example
+        working-directory: examples/cart2pole
+        run: zig build test -Doptimize=ReleaseSafe --summary all
+      - name: Test cartpole example
+        working-directory: examples/cartpole
+        run: zig build test -Doptimize=ReleaseSafe --summary all
+      - name: Test maze example
+        working-directory: examples/maze
+        run: zig build test -Doptimize=ReleaseSafe --summary all
+      - name: Test performance example
+        working-directory: examples/performance
+        run: zig build test -Doptimize=ReleaseSafe --summary all
+      - name: Test retina example
+        working-directory: examples/retina
+        run: zig build test -Doptimize=ReleaseSafe --summary all
+      - name: Test xor example
+        working-directory: examples/xor
+        run: zig build test -Doptimize=ReleaseSafe --summary all
   lint:
     runs-on: ubuntu-latest
     steps:
