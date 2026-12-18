@@ -1,6 +1,7 @@
 //! Graph data structure.
 
 const std = @import("std");
+const neat_log = @import("../log.zig");
 const utils = @import("utils.zig");
 const paths_helpers = @import("paths.zig");
 
@@ -25,12 +26,15 @@ pub const GraphError = error{
 pub fn GraphNode(comptime IdType: type, comptime DType: type) type {
     return struct {
         const Self = @This();
+        /// The node's id.
         id: IdType,
+        /// The data stored in the node.
         data: DType,
         /// Position of the node in the dense node storage of the `Graph` that owns it
         /// (`Graph.nodes` and `Graph.edges`); maintained by the `Graph`.
         index: usize = 0,
 
+        /// Initializes a new node with id `n` and data `d`.
         pub fn init(n: IdType, d: DType) Self {
             return .{ .id = n, .data = d };
         }
@@ -48,6 +52,7 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
     const inf_val = getInfValue(WeightType);
 
     return struct {
+        /// The type of the map of a Graph's vertices by id.
         pub const VerticesMap = if (IdType == []const u8) std.StringHashMapUnmanaged(*Node) else std.AutoHashMapUnmanaged(IdType, *Node);
 
         /// Shortest-path tree created by the `dijkstraAllPaths`, `floydWarshall` or `johnsonAllPaths`
@@ -59,6 +64,7 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
 
         /// The number of Vertices (`Node`s) in the `Graph`.
         N: usize,
+        /// The number of DFS trees minus one, as set by `topoSort` (0 until then).
         connected: usize,
         /// The root Vertex (`Node`) of the Graph.
         root: ?*Node,
@@ -74,6 +80,7 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
         /// Holds data for a given `Graph` Node.
         pub const Node = GraphNode(IdType, DType);
 
+        /// An empty `Graph`.
         pub const empty: Self = .{
             .N = 0,
             .connected = 0,
@@ -85,16 +92,18 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
 
         /// Holds data for a given `Graph` Edge.
         pub const Edge = struct {
+            /// The node the edge leads to.
             node: *Node,
+            /// The edge's weight.
             weight: WeightType,
 
-            /// Initializes a new Edge.
-            pub fn init(n1: *Node, w: WeightType) Edge {
+            /// Returns an Edge to the node `n1` with the weight `w`.
+            pub fn init(n1: *const Node, w: WeightType) Edge {
                 return .{ .node = n1, .weight = w };
             }
 
             /// Initializes a new Edge by copying from existing instance.
-            pub fn clone(self: *Edge, allocator: std.mem.Allocator) !*Edge {
+            pub fn clone(self: *const Edge, allocator: std.mem.Allocator) !*Edge {
                 const cloned: *Edge = try allocator.create(Edge);
                 cloned.* = .{
                     .node = self.node,
@@ -106,7 +115,7 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
 
         /// Initializes a new `Graph`, copying from existing instance. The copy owns new copies
         /// of all `Node`s and `Edge`s (and iterates its vertices in the same order).
-        pub fn clone(self: *Self, allocator: std.mem.Allocator) !Self {
+        pub fn clone(self: *const Self, allocator: std.mem.Allocator) !Self {
             var cloned: Self = .empty;
             errdefer cloned.deinit(allocator);
             try cloned.nodes.ensureTotalCapacityPrecise(allocator, self.nodes.items.len);
@@ -133,7 +142,7 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
             return cloned;
         }
 
-        /// Frees all associated memory.
+        /// Frees the Graph's nodes and edges, and resets it to `empty`.
         pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
             for (self.edges.items) |*list| list.deinit(allocator);
             self.edges.deinit(allocator);
@@ -205,29 +214,28 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
             return self.edges.items[node.index].items;
         }
 
-        // TODO (@cryptodeal): replace with custom fmt function
         /// Print `Graph` to stdout.
-        pub fn print(self: *Self) void {
-            std.log.debug("\r\n", .{});
-            std.log.debug("Size: {d}\r\n", .{self.N});
-            std.log.debug("\r\n", .{});
-            std.log.debug("Root: {any}\r\n", .{self.root});
-            std.log.debug("\r\n", .{});
-            std.log.debug("Vertices:\r\n", .{});
+        pub fn print(self: *const Self) void {
+            neat_log.debug("\r\n", .{});
+            neat_log.debug("Size: {d}\r\n", .{self.N});
+            neat_log.debug("\r\n", .{});
+            neat_log.debug("Root: {any}\r\n", .{self.root});
+            neat_log.debug("\r\n", .{});
+            neat_log.debug("Vertices:\r\n", .{});
             var vertices_it = self.vertices.iterator();
             while (vertices_it.next()) |entry| {
-                std.log.debug("\r\n{any}\r\n", .{entry.key_ptr.*});
+                neat_log.debug("\r\n{any}\r\n", .{entry.key_ptr.*});
             }
-            std.log.debug("\r\n", .{});
-            std.log.debug("Graph:\r\n", .{});
+            neat_log.debug("\r\n", .{});
+            neat_log.debug("Graph:\r\n", .{});
             for (self.nodes.items) |node| {
-                std.log.debug("\r\nConnections: {any}  =>", .{node});
+                neat_log.debug("\r\nConnections: {any}  =>", .{node});
                 for (self.edgesFrom(node)) |v| {
-                    std.log.debug("  {any}  =>", .{v});
+                    neat_log.debug("  {any}  =>", .{v});
                 }
-                std.log.debug("|| \r\n", .{});
+                neat_log.debug("|| \r\n", .{});
             }
-            std.log.debug("\r\n", .{});
+            neat_log.debug("\r\n", .{});
         }
 
         /// Allocates a slice of `len` items, all set to `value`.
@@ -240,11 +248,11 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
         /// DFS colors used by `topoSort`.
         const TopoColor = enum(u8) { white, grey, black };
 
-        fn topoDriver(self: *Self, node: *Node, color: []TopoColor, stack: *std.ArrayList(*Node)) GraphError!void {
+        fn topoDriver(self: *const Self, node: *Node, color: []TopoColor, stack: *std.ArrayList(*Node)) GraphError!void {
             // Grey: the vertex is on the current DFS path.
             color[node.index] = .grey;
             for (self.edgesFrom(node)) |n| {
-                // like gonum's `topo.Sort`, a self loop does not make the graph unorderable
+                // a self loop does not make the graph unorderable
                 if (n.node == node) continue;
                 switch (color[n.node.index]) {
                     .white => try self.topoDriver(n.node, color, stack),
@@ -258,10 +266,9 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
             stack.appendAssumeCapacity(node);
         }
 
-        /// Returns the `Node`s in reverse topological order: each node appears after all the
-        /// nodes it points to (DFS post-order). Returns `error.CycleDetected` if the graph has
-        /// a cycle (self loops are ignored, as in gonum's `topo.Sort`). On success, sets
-        /// `connected` to the number of DFS trees minus one (0 for an empty graph).
+        /// Returns the `Node`s in reverse topological order: each node appears after all the nodes it points to (DFS
+        /// post-order). Returns `error.CycleDetected` if the graph has a cycle (self loops are ignored). On success,
+        /// sets `connected` to the number of DFS trees minus one (0 for an empty graph).
         pub fn topoSort(self: *Self, allocator: std.mem.Allocator) !std.ArrayList(*Node) {
             const color = try allocFilled(allocator, TopoColor, self.nodes.items.len, .white);
             defer allocator.free(color);
@@ -283,7 +290,7 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
         }
 
         /// Depth First Search (DFS) implements stateful depth-first `Graph` traversal.
-        pub fn dfs(self: *Self, allocator: std.mem.Allocator) !std.ArrayList(*Node) {
+        pub fn dfs(self: *const Self, allocator: std.mem.Allocator) !std.ArrayList(*Node) {
             // Initially, color all the nodes 0, to mark them unvisited.
             const visited = try allocFilled(allocator, bool, self.nodes.items.len, false);
             defer allocator.free(visited);
@@ -308,7 +315,7 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
         }
 
         /// Breadth First Search (BFS) implements stateful breadth-first `Graph` traversal.
-        pub fn bfs(self: *Self, allocator: std.mem.Allocator) !std.ArrayList(*Node) {
+        pub fn bfs(self: *const Self, allocator: std.mem.Allocator) !std.ArrayList(*Node) {
             // Initially, color all the nodes 0, to mark them unvisited.
             const visited = try allocFilled(allocator, bool, self.nodes.items.len, false);
             defer allocator.free(visited);
@@ -348,7 +355,7 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
         /// `a + b`, saturating for integer weights (so that adding to a large distance cannot
         /// overflow; a saturated sum never compares below a real distance).
         inline fn addWeight(a: WeightType, b: WeightType) WeightType {
-            return if (comptime @typeInfo(WeightType) == .float) a + b else a +| b;
+            return if (@typeInfo(WeightType) == .float) a + b else a +| b;
         }
 
         inline fn isNegative(w: WeightType) bool {
@@ -359,11 +366,11 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
             };
         }
 
-        /// Returns a shortest-path tree for a shortest path from `src` to all nodes in the graph.
-        /// Unreachable nodes are at the "infinite" distance (`utils.getInfValue`). Like gonum's
-        /// `DijkstraFrom`, it requires non-negative weights: returns `error.NegativePathWeight`
-        /// if it meets a negative edge.
-        pub fn dijkstraShortestPath(self: *Self, allocator: std.mem.Allocator, src: IdType) !*ShortestPaths {
+        /// Returns a shortest-path tree for a shortest path from `src` to all nodes in the graph. Unreachable nodes are
+        /// at the "infinite" distance (`utils.getInfValue`). It requires non-negative weights: returns
+        /// `error.NegativePathWeight` if it meets a negative edge.
+        // gonum's `DijkstraFrom` panics on a negative weight instead of returning an error.
+        pub fn dijkstraShortestPath(self: *const Self, allocator: std.mem.Allocator, src: IdType) !*ShortestPaths {
             const source = self.vertices.get(src) orelse return error.VertexNotFound;
             const n_nodes = self.nodes.items.len;
 
@@ -390,7 +397,7 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
                 const current_ptr = self.nodes.items[current.idx];
                 for (self.edgesFrom(current_ptr)) |n| {
                     if (isNegative(n.weight)) {
-                        std.log.debug("dijkstra: negative edge weight\n", .{});
+                        neat_log.debug("dijkstra: negative edge weight\n", .{});
                         return GraphError.NegativePathWeight;
                     }
                     // Shortest way to reach the neighbor is through the current node: update
@@ -408,7 +415,7 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
             return ShortestPaths.init(allocator, source, distances, prev, self.vertices);
         }
 
-        fn tarjanDriver(self: *Self, allocator: std.mem.Allocator, current: *Node, globalIndexCounter: *i32, index: []i32, low: []i32, on_stack: []bool, stack: *std.ArrayList(*Node), result: *std.ArrayList(std.ArrayList(*Node))) !void {
+        fn tarjanDriver(self: *const Self, allocator: std.mem.Allocator, current: *Node, globalIndexCounter: *i32, index: []i32, low: []i32, on_stack: []bool, stack: *std.ArrayList(*Node), result: *std.ArrayList(std.ArrayList(*Node))) !void {
             // Set the indices for the current recursion, increment the global index, mark the index
             // for the node, mark low, and append the node to the recursion stack.
             const ci = current.index;
@@ -456,7 +463,7 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
         /// while it collapses the stacks. If c1 < c0, then the low for the previous node is updated
         /// to low[prev] = c1, if c1 > c0 then we have found a min-cut edge for the graph. These edges
         /// separate the strongly connected components from each other.
-        pub fn tarjan(self: *Self, allocator: std.mem.Allocator) !std.ArrayList(std.ArrayList(*Node)) {
+        pub fn tarjan(self: *const Self, allocator: std.mem.Allocator) !std.ArrayList(std.ArrayList(*Node)) {
             const n_nodes = self.nodes.items.len;
             var result: std.ArrayList(std.ArrayList(*Node)) = .empty;
             errdefer {
@@ -484,7 +491,7 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
         }
 
         /// Returns a shortest-path tree for shortest paths in the graph.
-        pub fn dijkstraAllPaths(self: *Self, allocator: std.mem.Allocator, paths: *AllShortestPaths, adjust_by: *ShortestPaths) !void {
+        pub fn dijkstraAllPaths(self: *const Self, allocator: std.mem.Allocator, paths: *const AllShortestPaths, adjust_by: *const ShortestPaths) !void {
             const h = try allocator.alloc(WeightType, paths.nodes.len);
             defer allocator.free(h);
             for (paths.nodes, h) |node, *hv| hv.* = adjust_by.weightTo(node.id);
@@ -493,7 +500,7 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
 
         /// `dijkstraAllPaths` with the potential of every node of `paths` given in `h`
         /// (indexed like `paths.nodes`).
-        fn dijkstraAllPathsAdjusted(self: *Self, allocator: std.mem.Allocator, paths: *AllShortestPaths, h: []const WeightType) !void {
+        fn dijkstraAllPathsAdjusted(self: *const Self, allocator: std.mem.Allocator, paths: *AllShortestPaths, h: []const WeightType) !void {
             // position of each graph node in `paths.nodes`
             const pos = try allocator.alloc(usize, self.nodes.items.len);
             defer allocator.free(pos);
@@ -519,7 +526,7 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
                         const j = pos[e.node.index];
                         const w = e.weight + h[k] - h[j];
                         if (w < 0) {
-                            std.log.debug("dijkstra: negative edge weight\n", .{});
+                            neat_log.debug("dijkstra: negative edge weight\n", .{});
                             return error.NegativePathWeight;
                         }
                         const joint = dist_i[k] + w;
@@ -535,7 +542,7 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
         }
 
         /// Returns a shortest-path tree for shortest paths in the graph.
-        pub fn johnsonAllPaths(self: *Self, allocator: std.mem.Allocator, rand: std.Random) !*AllShortestPaths {
+        pub fn johnsonAllPaths(self: *const Self, allocator: std.mem.Allocator, rand: std.Random) !*AllShortestPaths {
             var paths = try self.initAllShortest(allocator, false);
             errdefer paths.deinit(allocator);
 
@@ -585,7 +592,7 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
         }
 
         /// Creates the all-pairs shortest-path tree, with the graph's nodes in `vertices` order.
-        fn initAllShortest(self: *Self, allocator: std.mem.Allocator, forward: bool) !*AllShortestPaths {
+        fn initAllShortest(self: *const Self, allocator: std.mem.Allocator, forward: bool) !*AllShortestPaths {
             var paths = try AllShortestPaths.init(allocator, self.N, forward);
             errdefer paths.deinit(allocator);
             try paths.index_of.ensureTotalCapacity(allocator, @intCast(self.N));
@@ -604,7 +611,7 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
         /// recognized with `std.math.isInf`, which integer weights cannot express. Calling it
         /// on a graph with integer weights is a compile error (only when it is called: the
         /// check is in the function body, which Zig analyzes lazily).
-        pub fn floydWarshall(self: *Self, allocator: std.mem.Allocator) !*AllShortestPaths {
+        pub fn floydWarshall(self: *const Self, allocator: std.mem.Allocator) !*AllShortestPaths {
             comptime if (@typeInfo(WeightType) != .float) @compileError(
                 "floydWarshall requires a floating-point weight type (f16/f32/f64); got '" ++
                     @typeName(WeightType) ++
@@ -675,7 +682,7 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
         /// `Node.index`; `initial` holds the vertices to relax first, in order. In a graph
         /// without negative cycles a vertex is enqueued at most once per pass, so at most
         /// `num_vertices` times: more than that means there is a negative cycle.
-        fn relaxFifo(self: *Self, allocator: std.mem.Allocator, dist: []WeightType, prev: ?[]?*Node, initial: []const usize, num_vertices: usize) !void {
+        fn relaxFifo(self: *const Self, allocator: std.mem.Allocator, dist: []WeightType, prev: ?[]?*Node, initial: []const usize, num_vertices: usize) !void {
             const n_nodes = self.nodes.items.len;
             // a vertex is never in the queue twice, so the queue holds at most `n_nodes` vertices
             const queue = try allocator.alloc(usize, n_nodes);
@@ -711,7 +718,7 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
                         if (!in_queue[v]) {
                             enqueued[v] += 1;
                             if (enqueued[v] > num_vertices) {
-                                std.log.debug("Graph contains negative weight cycle\n", .{});
+                                neat_log.debug("Graph contains negative weight cycle\n", .{});
                                 return GraphError.NegativeWeightCycle;
                             }
                             in_queue[v] = true;
@@ -724,12 +731,12 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
         }
 
         /// Returns `error.NegativeWeightCycle` if any edge can still be relaxed.
-        fn checkNegativeCycle(self: *Self, dist: []const WeightType) !void {
+        fn checkNegativeCycle(self: *const Self, dist: []const WeightType) !void {
             for (self.edges.items, 0..) |list, u| {
                 const source_dist = dist[u];
                 for (list.items) |e| {
                     if (source_dist + e.weight < dist[e.node.index]) {
-                        std.log.debug("Graph contains negative weight cycle\n", .{});
+                        neat_log.debug("Graph contains negative weight cycle\n", .{});
                         return GraphError.NegativeWeightCycle;
                     }
                 }
@@ -739,7 +746,7 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
         /// Returns a shortest-path tree for a shortest path from `src` to all nodes in the graph;
         /// if negative cycle exists in the graph, returns an error. This is optimized compared to `bellmanFord` as
         /// it exits early if no change is observed during main loop of algorithm.
-        pub fn mooreBellmanFord(self: *Self, allocator: std.mem.Allocator, src: IdType) !*ShortestPaths {
+        pub fn mooreBellmanFord(self: *const Self, allocator: std.mem.Allocator, src: IdType) !*ShortestPaths {
             const source = self.vertices.get(src) orelse return error.VertexNotFound;
             const n_nodes = self.nodes.items.len;
 
@@ -758,7 +765,7 @@ pub fn Graph(comptime IdType: type, comptime DType: type, comptime WeightType: t
 
         /// Returns a shortest-path tree for a shortest path from `src` to all nodes in the graph;
         /// if negative cycle exists in the graph, returns an error.
-        pub fn bellmanFord(self: *Self, allocator: std.mem.Allocator, src: IdType) !*ShortestPaths {
+        pub fn bellmanFord(self: *const Self, allocator: std.mem.Allocator, src: IdType) !*ShortestPaths {
             const source = self.vertices.get(src) orelse return error.VertexNotFound;
             const n_nodes = self.nodes.items.len;
 
@@ -836,7 +843,7 @@ test "graph toposort order" {
 
     var res = try graph.topoSort(allocator);
     defer res.deinit(allocator);
-    try std.testing.expectEqual(@as(usize, 6), res.items.len);
+    try std.testing.expectEqual(6, res.items.len);
     // reverse topological order: every node comes after the nodes it points to
     var pos: [7]usize = undefined;
     for (res.items, 0..) |node, i| pos[@intCast(node.id)] = i;
@@ -875,8 +882,8 @@ test "graph toposort empty graph" {
 
     var res = try graph.topoSort(allocator);
     defer res.deinit(allocator);
-    try std.testing.expectEqual(@as(usize, 0), res.items.len);
-    try std.testing.expectEqual(@as(usize, 0), graph.connected);
+    try std.testing.expectEqual(0, res.items.len);
+    try std.testing.expectEqual(0, graph.connected);
 }
 
 test "basic graph bfs" {
@@ -969,7 +976,7 @@ test "graph dijkstraShortestPath distances" {
     // unreachable: empty path at infinite weight
     var none = try sp.pathTo(allocator, 8);
     defer none.deinit(allocator);
-    try std.testing.expectEqual(@as(usize, 0), none.path.items.len);
+    try std.testing.expectEqual(0, none.path.items.len);
     try std.testing.expect(std.math.isPositiveInf(none.weight));
     try std.testing.expectError(error.VertexNotFound, sp.pathTo(allocator, 42));
     try std.testing.expectError(error.VertexNotFound, graph.dijkstraShortestPath(allocator, 42));
@@ -999,7 +1006,7 @@ test "graph dijkstraShortestPath integer weights do not overflow" {
 
     var sp = try graph.dijkstraShortestPath(allocator, 1);
     defer sp.deinit(allocator);
-    try std.testing.expectEqual(@as(i64, 5), sp.weightTo(2));
+    try std.testing.expectEqual(5, sp.weightTo(2));
     // saturated sums exceed the "infinity" of `i64`, so these stay unreachable
     try std.testing.expectEqual(utils.getInfValue(i64), sp.weightTo(3));
     try std.testing.expectEqual(utils.getInfValue(i64), sp.weightTo(4));
@@ -1018,9 +1025,9 @@ test "graph removeVertex" {
     try graph.addEdge(allocator, 4, 40, 1, 10, 6);
 
     // removing the root also removes every edge pointing to it
-    try std.testing.expectEqual(@as(?i32, 10), graph.removeVertex(allocator, 1));
-    try std.testing.expectEqual(@as(?i32, null), graph.removeVertex(allocator, 1));
-    try std.testing.expectEqual(@as(usize, 3), graph.N);
+    try std.testing.expectEqual(10, graph.removeVertex(allocator, 1));
+    try std.testing.expectEqual(null, graph.removeVertex(allocator, 1));
+    try std.testing.expectEqual(3, graph.N);
     try std.testing.expect(graph.root != null);
     try std.testing.expect(graph.root.?.id != 1);
 
@@ -1038,31 +1045,31 @@ test "graph removeVertex" {
         num_edges += graph.edgesFrom(node).len;
     }
     // 2 -> 3, 3 -> 4, 4 -> 2 are left
-    try std.testing.expectEqual(@as(usize, 3), num_edges);
+    try std.testing.expectEqual(3, num_edges);
 
     // the algorithms work on what is left
     var sp = try graph.dijkstraShortestPath(allocator, 2);
     defer sp.deinit(allocator);
-    try std.testing.expectEqual(@as(f64, 6), sp.weightTo(4));
+    try std.testing.expectEqual(6, sp.weightTo(4));
     var res = try graph.bfs(allocator);
     defer res.deinit(allocator);
-    try std.testing.expectEqual(@as(usize, 3), res.items.len);
+    try std.testing.expectEqual(3, res.items.len);
 
     _ = graph.removeVertex(allocator, 2);
     _ = graph.removeVertex(allocator, 3);
     _ = graph.removeVertex(allocator, 4);
-    try std.testing.expectEqual(@as(usize, 0), graph.N);
-    try std.testing.expectEqual(@as(?*Graph(i64, i32, f64).Node, null), graph.root);
+    try std.testing.expectEqual(0, graph.N);
+    try std.testing.expectEqual(null, graph.root);
     var empty_bfs = try graph.bfs(allocator);
     defer empty_bfs.deinit(allocator);
-    try std.testing.expectEqual(@as(usize, 0), empty_bfs.items.len);
+    try std.testing.expectEqual(0, empty_bfs.items.len);
     var empty_dfs = try graph.dfs(allocator);
     defer empty_dfs.deinit(allocator);
-    try std.testing.expectEqual(@as(usize, 0), empty_dfs.items.len);
+    try std.testing.expectEqual(0, empty_dfs.items.len);
 
     // a new vertex becomes the root again
     try graph.addVertex(allocator, 9, 90);
-    try std.testing.expectEqual(@as(i64, 9), graph.root.?.id);
+    try std.testing.expectEqual(9, graph.root.?.id);
 }
 
 test "graph shortest paths with unknown ids" {
@@ -1082,37 +1089,37 @@ test "graph shortest paths with unknown ids" {
     // unknown source or target
     var bt1 = try paths.between(allocator, rand, 42, 3);
     defer bt1.deinit(allocator);
-    try std.testing.expect(bt1.path == null);
+    try std.testing.expectEqual(null, bt1.path);
     try std.testing.expect(std.math.isPositiveInf(bt1.weight));
     try std.testing.expect(!bt1.unique);
     var bt2 = try paths.between(allocator, rand, 1, 42);
     defer bt2.deinit(allocator);
-    try std.testing.expect(bt2.path == null);
+    try std.testing.expectEqual(null, bt2.path);
     // the same unknown id as source and target: gonum's zero weight, unique, but no node
     var bt3 = try paths.between(allocator, rand, 42, 42);
     defer bt3.deinit(allocator);
-    try std.testing.expect(bt3.path == null);
-    try std.testing.expectEqual(@as(f64, 0), bt3.weight);
+    try std.testing.expectEqual(null, bt3.path);
+    try std.testing.expectEqual(0, bt3.weight);
     try std.testing.expect(bt3.unique);
     // unreachable
     var bt4 = try paths.between(allocator, rand, 3, 1);
     defer bt4.deinit(allocator);
-    try std.testing.expect(bt4.path == null);
+    try std.testing.expectEqual(null, bt4.path);
     try std.testing.expect(std.math.isPositiveInf(bt4.weight));
     // a known node to itself
     var bt5 = try paths.between(allocator, rand, 2, 2);
     defer bt5.deinit(allocator);
-    try std.testing.expectEqual(@as(usize, 1), bt5.path.?.items.len);
-    try std.testing.expectEqual(@as(f64, 0), bt5.weight);
+    try std.testing.expectEqual(1, bt5.path.?.items.len);
+    try std.testing.expectEqual(0, bt5.weight);
     // reachable
     var bt6 = try paths.between(allocator, rand, 1, 3);
     defer bt6.deinit(allocator);
-    try std.testing.expectEqual(@as(usize, 3), bt6.path.?.items.len);
-    try std.testing.expectEqual(@as(f64, 2), bt6.weight);
+    try std.testing.expectEqual(3, bt6.path.?.items.len);
+    try std.testing.expectEqual(2, bt6.weight);
 
     var all = try paths.allBetween(allocator, 42, 3);
     defer all.deinit(allocator);
-    try std.testing.expect(all.paths == null);
+    try std.testing.expectEqual(null, all.paths);
     try std.testing.expect(std.math.isPositiveInf(paths.weight(42, 3)));
 
     var sp = try graph.mooreBellmanFord(allocator, 1);

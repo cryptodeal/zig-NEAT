@@ -1,5 +1,6 @@
 const std = @import("std");
 
+/// Builds the example executable, with a `run` step that runs it and a `test` step that runs its tests.
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -8,6 +9,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    const args = b.dependency("args", .{ .target = target, .optimize = optimize });
 
     const exe = b.addExecutable(.{
         .name = "xor_example",
@@ -17,6 +19,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .imports = &.{
                 .{ .name = "zigNEAT", .module = zigNEAT.module("zigNEAT") },
+                .{ .name = "args", .module = args.module("args") },
             },
         }),
     });

@@ -1,11 +1,15 @@
 .{
     .name = .xor_example,
-    .version = "0.0.2",
+    .version = "0.1.0",
     .fingerprint = 0xae59137f9b06b6e7,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .zigNEAT = .{
             .path = "../../",
+        },
+        .args = .{
+            .url = "git+https://github.com/ikskuh/zig-args?ref=master#ad3c89ecdb2979b8b5d52b43b78e79bf51293235",
+            .hash = "args-0.0.0-CiLiqmHiAABlN6icC9sZHdp8HVplOXDxuUNz2VUY_K2X",
         },
     },
     .paths = .{

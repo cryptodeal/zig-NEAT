@@ -1,4 +1,5 @@
 const std = @import("std");
+const neat_log = @import("../log.zig");
 
 const activateModule = @import("root.zig").activateModule;
 const activateNode = @import("root.zig").activateNode;
@@ -17,11 +18,17 @@ const FastModularNetworkSolver = @import("fast_network.zig").FastModularNetworkS
 /// define a single entity which can evolve or learn on its own, even though
 /// it may be part of a larger framework.
 pub const Network = struct {
-    /// The Networks's id
+    /// Writes the Network graph in the GraphViz DOT format: `Network.dot.write(net, writer)`.
+    pub const dot = @import("formats/dot.zig");
+    /// Writes the Network graph in the Cytoscape JSON format: `Network.cytoscape.write(net, writer)` or
+    /// `Network.cytoscape.writeWithStyle(net, writer, style)`.
+    pub const cytoscape = @import("formats/cytoscape.zig");
+
+    /// The Network's id.
     id: i64,
-    /// The Networks's name
-    name: []const u8 = undefined,
-    // Slice of NNodes that output from the Network.
+    /// The Network's name. Not owned by the Network; solvers built from it copy it.
+    name: []const u8 = "",
+    /// Slice of NNodes that output from the Network.
     outputs: []*NNode,
 
     /// The number of links in the Network (0 if not yet counted).
@@ -39,59 +46,70 @@ pub const Network = struct {
     /// List of all NNodes in the Network including MIMOControlNodes.
     all_nodes_MIMO: std.ArrayList(*NNode),
 
-    /// The Network's associated Graph.
-    graph: Graph(i64, void, f64) = undefined,
+    /// The Network's associated Graph. It is built on first use by `getGraph` (it is only needed to find the
+    /// activation paths of modular Networks), so it is empty until then.
+    graph: Graph(i64, void, f64) = .empty,
+    /// Whether `graph` has been built.
+    graph_built: bool = false,
 
-    /// Initializes a new Network.
+    /// Allocates a new Network with the given id from its input, output and all nodes, taking ownership of the node
+    /// slices and the nodes. The caller owns it.
     pub fn init(allocator: std.mem.Allocator, in: []*NNode, out: []*NNode, all: []*NNode, net_id: i64) !*Network {
         var self: *Network = try allocator.create(Network);
-        var graph: Graph(i64, void, f64) = .empty;
-        for (all) |node| {
-            for (node.outgoing.items) |edge| {
-                try graph.addEdge(allocator, edge.in_node.?.id, {}, edge.out_node.?.id, {}, edge.cxn_weight);
-            }
-        }
+        errdefer allocator.destroy(self);
         self.* = .{
             .id = net_id,
             .inputs = in,
             .outputs = out,
             .all_nodes = all,
-            .graph = graph,
             .all_nodes_MIMO = .empty,
         };
-
         try self.all_nodes_MIMO.appendSlice(allocator, all);
         return self;
     }
 
-    /// Initializes a new modular Network with control nodes.
+    /// Allocates a new modular Network like `init`, with the control nodes `control`, which it takes ownership of. The
+    /// caller owns it.
     pub fn initModular(allocator: std.mem.Allocator, in: []*NNode, out: []*NNode, all: []*NNode, control: []*NNode, net_id: i64) !*Network {
         var self: *Network = try Network.init(allocator, in, out, all, net_id);
         self.control_nodes = control;
-        for (control) |node| {
-            for (node.incoming.items) |edge| {
-                try self.graph.addEdge(allocator, edge.in_node.?.id, {}, edge.out_node.?.id, {}, edge.cxn_weight);
-            }
-            for (node.outgoing.items) |edge| {
-                try self.graph.addEdge(allocator, edge.in_node.?.id, {}, edge.out_node.?.id, {}, edge.cxn_weight);
-            }
-        }
         try self.all_nodes_MIMO.appendSlice(allocator, control);
         return self;
     }
 
-    /// Frees all associated memory.
+    /// Returns the Network's Graph, building it on first use: an edge for each outgoing Link of the base nodes, then
+    /// for each incoming and outgoing Link of the control nodes.
+    pub fn getGraph(self: *Network, allocator: std.mem.Allocator) !*Graph(i64, void, f64) {
+        if (self.graph_built) return &self.graph;
+        var graph: Graph(i64, void, f64) = .empty;
+        errdefer graph.deinit(allocator);
+        for (self.all_nodes) |node| {
+            for (node.outgoing.items) |edge| {
+                try graph.addEdge(allocator, edge.in_node.?.id, {}, edge.out_node.?.id, {}, edge.cxn_weight);
+            }
+        }
+        for (self.control_nodes) |node| {
+            for (node.incoming.items) |edge| {
+                try graph.addEdge(allocator, edge.in_node.?.id, {}, edge.out_node.?.id, {}, edge.cxn_weight);
+            }
+            for (node.outgoing.items) |edge| {
+                try graph.addEdge(allocator, edge.in_node.?.id, {}, edge.out_node.?.id, {}, edge.cxn_weight);
+            }
+        }
+        self.graph.deinit(allocator);
+        self.graph = graph;
+        self.graph_built = true;
+        return &self.graph;
+    }
+
+    /// Frees the Network's nodes and their links, its control nodes, its node lists and graph, and the Network itself.
     pub fn deinit(self: *Network, allocator: std.mem.Allocator) void {
         for (self.control_nodes) |n| {
-            for (n.outgoing.items) |l| {
-                l.deinit(allocator);
-            }
+            for (n.outgoing.items) |l| l.deinit(allocator);
         }
         allocator.free(self.control_nodes);
         for (self.all_nodes_MIMO.items) |n| {
-            for (n.incoming.items) |l| {
-                l.deinit(allocator);
-            }
+            for (n.incoming.items) |l| l.deinit(allocator);
             n.deinit(allocator);
         }
         allocator.free(self.all_nodes);
@@ -109,7 +127,7 @@ pub const Network = struct {
 
     /// Initializes a new FastNetworkSolver based on the architecture of this network.
     /// It's primarily aimed for big networks to improve processing speed.
-    pub fn fastNetworkSolver(self: *Network, allocator: std.mem.Allocator) !Solver {
+    pub fn fastNetworkSolver(self: *const Network, allocator: std.mem.Allocator) !Solver {
         // calculate neurons per layer
         const output_neuron_count = self.outputs.len;
 
@@ -165,29 +183,29 @@ pub const Network = struct {
 
         // walk through control neurons
         const mod_count = self.control_nodes.len;
-        var modules = try allocator.alloc(*FastControlNode, mod_count);
+        const modules = try allocator.alloc(*FastControlNode, mod_count);
         for (self.control_nodes, 0..) |cn, i| {
             // collect inputs
-            var inputs = try allocator.alloc(usize, cn.incoming.items.len);
+            const inputs = try allocator.alloc(usize, cn.incoming.items.len);
             for (cn.incoming.items, 0..) |in, j| {
                 const in_i = neuron_lookup.get(in.in_node.?.id);
                 if (in_i != null) {
                     const in_idx = in_i.?;
                     inputs[j] = in_idx;
                 } else {
-                    std.log.debug("failed lookup for input neuron with id {d} at control neuron {d}\n", .{ in.in_node.?.id, cn.id });
+                    neat_log.debug("failed lookup for input neuron with id {d} at control neuron {d}\n", .{ in.in_node.?.id, cn.id });
                     return error.NeuronLookupFailed;
                 }
             }
             // collect outputs
-            var outputs = try allocator.alloc(usize, cn.outgoing.items.len);
+            const outputs = try allocator.alloc(usize, cn.outgoing.items.len);
             for (cn.outgoing.items, 0..) |out, j| {
                 const out_i = neuron_lookup.get(out.out_node.?.id);
                 if (out_i != null) {
                     const out_idx = out_i.?;
                     outputs[j] = out_idx;
                 } else {
-                    std.log.debug("failed lookup for output neuron with id {d} at control neuron {d}\n", .{ out.out_node.?.id, cn.id });
+                    neat_log.debug("failed lookup for output neuron with id {d} at control neuron {d}\n", .{ out.out_node.?.id, cn.id });
                     return error.NeuronLookupFailed;
                 }
             }
@@ -196,15 +214,19 @@ pub const Network = struct {
         }
 
         const modular_solver = try FastModularNetworkSolver.init(allocator, bias_neuron_count, input_neuron_count, output_neuron_count, total_neuron_count, activations, try connections.toOwnedSlice(allocator), biases, modules);
+        errdefer modular_solver.deinit(allocator);
+        // the solver keeps the Network's id and its own copy of the name
+        modular_solver.id = self.id;
+        modular_solver.name = try allocator.dupe(u8, self.name);
         return Solver.init(modular_solver);
     }
 
     /// Unique Id generator for Network's Nodes.
-    pub fn nodeIdGenerator(self: *Network) i64 {
-        return @as(i64, @intCast(self.all_nodes.len));
+    pub fn nodeIdGenerator(self: *const Network) i64 {
+        return @intCast(self.all_nodes.len);
     }
 
-    fn processList(allocator: std.mem.Allocator, start_idx: usize, n_list: []*NNode, activations: []NodeActivationType, neuron_lookup: *std.AutoHashMapUnmanaged(i64, usize)) !usize {
+    fn processList(allocator: std.mem.Allocator, start_idx: usize, n_list: []const *NNode, activations: []NodeActivationType, neuron_lookup: *std.AutoHashMapUnmanaged(i64, usize)) !usize {
         var idx = start_idx;
         for (n_list) |ne| {
             activations[idx] = ne.activation_type;
@@ -214,7 +236,7 @@ pub const Network = struct {
         return idx;
     }
 
-    fn processIncomingConnections(allocator: std.mem.Allocator, n_list: []*NNode, biases: []f64, neuron_lookup: *std.AutoHashMapUnmanaged(i64, usize)) ![]*FastNetworkLink {
+    fn processIncomingConnections(allocator: std.mem.Allocator, n_list: []const *NNode, biases: []f64, neuron_lookup: *const std.AutoHashMapUnmanaged(i64, usize)) ![]*FastNetworkLink {
         var connections: std.ArrayList(*FastNetworkLink) = .empty;
         for (n_list) |ne| {
             const target_i = neuron_lookup.get(ne.id);
@@ -233,12 +255,12 @@ pub const Network = struct {
                             try connections.append(allocator, conn);
                         }
                     } else {
-                        std.log.debug("failed lookup for source neuron with id {d}\n", .{in.in_node.?.id});
+                        neat_log.debug("failed lookup for source neuron with id {d}\n", .{in.in_node.?.id});
                         return error.NeuronLookupFailed;
                     }
                 }
             } else {
-                std.log.debug("failed lookup for target neuron with id {d}\n", .{ne.id});
+                neat_log.debug("failed lookup for target neuron with id {d}\n", .{ne.id});
                 return error.NeuronLookupFailed;
             }
         }
@@ -246,14 +268,14 @@ pub const Network = struct {
     }
 
     /// Checks whether NNode with given Id is a control node.
-    pub fn isControlNode(self: *Network, nid: i64) bool {
+    pub fn isControlNode(self: *const Network, nid: i64) bool {
         for (self.control_nodes) |cn| if (cn.id == nid) return true;
         return false;
     }
 
     /// Flushes Network state by removing all current activations. Returns true if network
     /// flushed successfully; else returns error.
-    pub fn flush(self: *Network) !bool {
+    pub fn flush(self: *const Network) !bool {
         // flush back recursively
         for (self.all_nodes) |node| {
             node.flushback();
@@ -263,7 +285,8 @@ pub const Network = struct {
     }
 
     // TODO: rework so printActivation accepts a writer as a parameter and writes to it.
-    pub fn printActivation(self: *Network, allocator: std.mem.Allocator) ![]const u8 {
+    /// Returns a description of the Network's output nodes and their activations. The caller owns it.
+    pub fn printActivation(self: *const Network, allocator: std.mem.Allocator) ![]const u8 {
         var buffer: std.ArrayList(u8) = .empty;
         try buffer.print(allocator, "Network {s} with id {d} outputs: (", .{ self.name, self.id });
         for (self.outputs, 0..) |node, i| {
@@ -274,7 +297,8 @@ pub const Network = struct {
     }
 
     // TODO: rework so printInput accepts a writer as a parameter and writes to it.
-    pub fn printInput(self: *Network, allocator: std.mem.Allocator) ![]const u8 {
+    /// Returns a description of the Network's input nodes and their activations. The caller owns it.
+    pub fn printInput(self: *const Network, allocator: std.mem.Allocator) ![]const u8 {
         var buffer: std.ArrayList(u8) = .empty;
         try buffer.print(allocator, "Network {s} with id {d} inputs: (", .{ self.name, self.id });
         for (self.inputs, 0..) |node, i| {
@@ -285,11 +309,9 @@ pub const Network = struct {
     }
 
     /// If at least one output is not active, then return true; else return false.
-    pub fn outputIsOff(self: *Network) bool {
+    pub fn outputIsOff(self: *const Network) bool {
         for (self.outputs) |node| {
-            if (node.activations_count == 0) {
-                return true;
-            }
+            if (node.activations_count == 0) return true;
         }
         return false;
     }
@@ -297,13 +319,11 @@ pub const Network = struct {
     /// Attempts to activate the Network given number of steps before returning error.
     /// Normally the maxSteps should be equal to the maximal activation depth of the
     /// Network as returned by `maxActivationDepth` or `maxActivationDepthCapped`.
-    pub fn activateSteps(self: *Network, allocator: std.mem.Allocator, max_steps: i64) !bool {
-        if (max_steps == 0) {
-            return error.ErrZeroActivationStepsRequested;
-        }
+    pub fn activateSteps(self: *const Network, allocator: std.mem.Allocator, max_steps: i64) !bool {
+        if (max_steps == 0) return error.ErrZeroActivationStepsRequested;
 
         // for adding active sum
-        var add_amount: f64 = 0.0;
+        var add_amount: f64 = 0;
         // ensure activate at least once
         var one_time = false;
         // used if output is truncated from network
@@ -311,14 +331,12 @@ pub const Network = struct {
 
         // loop until all the outputs are activated
         while (self.outputIsOff() or !one_time) {
-            if (abort_count >= max_steps) {
-                return error.ErrNetExceededMaxActivationAttempts;
-            }
+            if (abort_count >= max_steps) return error.ErrNetExceededMaxActivationAttempts;
 
             for (self.all_nodes) |np| {
                 if (np.isNeuron()) {
                     // reset activation value
-                    np.activation_sum = 0.0;
+                    np.activation_sum = 0;
 
                     // For each node's incoming connection, add the activity from the connection to the activesum
                     for (np.incoming.items) |link| {
@@ -341,9 +359,7 @@ pub const Network = struct {
             for (self.all_nodes) |np| {
                 if (np.isNeuron()) {
                     // Only activate if some active input came in
-                    if (np.is_active) {
-                        try activateNode(np);
-                    }
+                    if (np.is_active) try activateNode(np);
                 }
             }
 
@@ -363,16 +379,14 @@ pub const Network = struct {
     }
 
     /// Activate the network such that all outputs are active.
-    pub fn activate(self: *Network, allocator: std.mem.Allocator) !bool {
+    pub fn activate(self: *const Network, allocator: std.mem.Allocator) !bool {
         return self.activateSteps(allocator, 20);
     }
 
     /// Propagates activation wave through all Network nodes provided number of steps in forward direction.
     /// Returns true if activation wave passed from all inputs to the outputs.
-    pub fn forwardSteps(self: *Network, allocator: std.mem.Allocator, steps: i64) !bool {
-        if (steps == 0) {
-            return error.ErrZeroActivationStepsRequested;
-        }
+    pub fn forwardSteps(self: *const Network, allocator: std.mem.Allocator, steps: i64) !bool {
+        if (steps == 0) return error.ErrZeroActivationStepsRequested;
         var i: usize = 0;
         while (i < steps) : (i += 1) {
             _ = try self.activateSteps(allocator, steps);
@@ -383,20 +397,20 @@ pub const Network = struct {
     /// Propagates activation wave through all network nodes provided number of steps by recursion from output nodes
     /// Returns true if activation wave passed from all inputs to the outputs. This method is preferred method
     /// of network activation when number of forward steps can not be easy calculated and no network modules are set.
-    pub fn recursiveSteps(self: *Network, allocator: std.mem.Allocator) !bool {
+    pub fn recursiveSteps(self: *const Network, allocator: std.mem.Allocator) !bool {
         const net_depth = try self.maxActivationDepthCapped(0);
         return self.forwardSteps(allocator, net_depth);
     }
 
     /// Not yet implemented.
-    pub fn relax(self: *Network) !bool {
-        _ = self;
-        std.log.debug("relax not implemented\n", .{});
+    pub fn relax(_: *const Network) !bool {
+        neat_log.debug("relax not implemented\n", .{});
         return error.ErrNotImplemented;
     }
 
-    /// Set sensors values to the input (and bias) nodes of the Network.
-    pub fn loadSensors(self: *Network, sensors: []f64) void {
+    /// Loads the sensor values into the Network's input nodes. If `sensors` has a value for every input node, the bias
+    /// nodes are loaded from it too; otherwise it holds the input values only, and the bias nodes are set to 1.
+    pub fn loadSensors(self: *const Network, sensors: []const f64) void {
         var counter: usize = 0;
         if (sensors.len == self.inputs.len) {
             // BIAS value provided as input
@@ -420,9 +434,9 @@ pub const Network = struct {
         }
     }
 
-    /// Read output values from the output nodes of the Network.
-    pub fn readOutputs(self: *Network, allocator: std.mem.Allocator) ![]f64 {
-        var outs = try allocator.alloc(f64, self.outputs.len);
+    /// Returns the activation values of the Network's output nodes. The caller owns the result.
+    pub fn readOutputs(self: *const Network, allocator: std.mem.Allocator) ![]f64 {
+        const outs = try allocator.alloc(f64, self.outputs.len);
         for (self.outputs, 0..) |o, i| {
             outs[i] = o.activation;
         }
@@ -430,7 +444,7 @@ pub const Network = struct {
     }
 
     /// Returns the number of nodes in the Network.
-    pub fn nodeCount(self: *Network) usize {
+    pub fn nodeCount(self: *const Network) usize {
         if (self.control_nodes.len == 0) {
             return self.all_nodes.len;
         } else {
@@ -461,7 +475,7 @@ pub const Network = struct {
     /// This checks a POTENTIAL link between a potential in_node
     /// and potential out_node to see if it must be recurrent.
     /// Use count and thresh to jump out in the case of an infinite loop.
-    pub fn isRecurrent(self: *Network, in_node: *NNode, out_node: *NNode, count: *i64, thresh: i64) bool {
+    pub fn isRecurrent(self: *const Network, in_node: *const NNode, out_node: *const NNode, count: *i64, thresh: i64) bool {
         // count node as visited
         count.* += 1;
         if (count.* > thresh) {
@@ -498,9 +512,9 @@ pub const Network = struct {
     /// It is possible to limit the maximal depth value by setting the `max_depth_cap` value greater than zero.
     /// If Network depth exceeds provided `max_depth_cap` value, returns error indicating that calculation stopped.
     /// If `max_depth_cap` is less or equal to zero no maximal depth limitation will be set. Unsupported for modular Networks.
-    pub fn maxActivationDepthCapped(self: *Network, max_depth_cap: i64) !i64 {
+    pub fn maxActivationDepthCapped(self: *const Network, max_depth_cap: i64) !i64 {
         if (self.control_nodes.len > 0) {
-            std.log.debug("unsupported for modular networks", .{});
+            neat_log.debug("unsupported for modular networks", .{});
             return error.ErrModularNetworkUnsupported;
         }
 
@@ -511,26 +525,24 @@ pub const Network = struct {
         var max: i64 = 0; // the max depth
         for (self.outputs) |node| {
             const curr_depth = node.depth(0, max_depth_cap) catch return max_depth_cap;
-            if (curr_depth > max) {
-                max = curr_depth;
-            }
+            if (curr_depth > max) max = curr_depth;
         }
 
         return max;
     }
 
     /// Returns all Network nodes including MIMO control nodes (base nodes + control nodes).
-    pub fn getAllNodes(self: *Network) []*NNode {
+    pub fn getAllNodes(self: *const Network) []*NNode {
         return self.all_nodes_MIMO.items;
     }
 
     /// Returns all control nodes of this Network.
-    pub fn getControlNodes(self: *Network) []*NNode {
+    pub fn getControlNodes(self: *const Network) []*NNode {
         return self.control_nodes;
     }
 
     /// Returns all nodes in this Network (excluding MIMO control nodes).
-    pub fn getBaseNodes(self: *Network) []*NNode {
+    pub fn getBaseNodes(self: *const Network) []*NNode {
         return self.all_nodes;
     }
 
@@ -540,10 +552,10 @@ pub const Network = struct {
         return self.maxActivationDepthModularWithWriter(allocator, rand, null);
     }
 
-    /// Same as `maxActivationDepthModular`, but when `writer` is not null every examined path
-    /// is printed into it (goNEAT's `maxActivationDepthModular(w)`).
+    /// Same as `maxActivationDepthModular`, but when `writer` is not null every examined path is printed into it.
     pub fn maxActivationDepthModularWithWriter(self: *Network, allocator: std.mem.Allocator, rand: std.Random, writer: ?*std.Io.Writer) !i64 {
-        var all_paths = self.graph.johnsonAllPaths(allocator, rand) catch try self.graph.floydWarshall(allocator);
+        const graph = try self.getGraph(allocator);
+        var all_paths = graph.johnsonAllPaths(allocator, rand) catch try graph.floydWarshall(allocator);
         defer all_paths.deinit(allocator);
         var max: usize = 0;
         for (self.inputs) |in| {
@@ -551,23 +563,17 @@ pub const Network = struct {
                 var paths = try all_paths.allBetween(allocator, in.id, out.id);
                 defer paths.deinit(allocator);
                 if (paths.paths) |p| {
-                    if (writer) |w| {
-                        try printPath(w, paths.paths);
-                    }
+                    if (writer) |w| try printPath(w, paths.paths);
                     // iterate over returned paths and find the one with maximal length
                     for (p.items) |pi| {
                         const l = pi.items.len - 1; // to exclude input node
-                        if (l > max) {
-                            max = l;
-                        }
+                        if (l > max) max = l;
                     }
                 }
             }
-            if (writer) |w| {
-                try w.writeAll("---------------\n");
-            }
+            if (writer) |w| try w.writeAll("---------------\n");
         }
-        return @as(i64, @intCast(max));
+        return @intCast(max);
     }
 };
 
@@ -575,59 +581,67 @@ pub const Network = struct {
 pub const NetworkSolver = struct {
     /// The Network backing this NetworkSolver.
     network: *Network,
+    /// Whether this NetworkSolver owns (and frees on `deinit`) the backing Network.
+    owns_network: bool = false,
 
-    /// Initializes a new NetworkSolver.
+    /// Initializes a new NetworkSolver. The caller keeps ownership of the Network.
     pub fn init(allocator: std.mem.Allocator, network: *Network) !*NetworkSolver {
         const self = try allocator.create(NetworkSolver);
-        self.* = .{
-            .network = network,
-        };
+        self.* = .{ .network = network };
         return self;
     }
 
-    /// Frees all associated memory.
-    pub fn deinit(self: *NetworkSolver, allocator: std.mem.Allocator) void {
+    /// Initializes a new NetworkSolver that takes ownership of the Network and frees it on `deinit`.
+    pub fn initOwned(allocator: std.mem.Allocator, network: *Network) !*NetworkSolver {
+        const self = try init(allocator, network);
+        self.owns_network = true;
+        return self;
+    }
+
+    /// Frees the NetworkSolver, and its Network when it owns it.
+    pub fn deinit(self: *const NetworkSolver, allocator: std.mem.Allocator) void {
+        if (self.owns_network) self.network.deinit(allocator);
         allocator.destroy(self);
     }
 
     /// Implements `forwardSteps` for Solver; calls into `Network.forwardSteps`.
-    pub fn forwardSteps(self: *NetworkSolver, allocator: std.mem.Allocator, steps: usize) !bool {
+    pub fn forwardSteps(self: *const NetworkSolver, allocator: std.mem.Allocator, steps: usize) !bool {
         return self.network.forwardSteps(allocator, @as(i64, @intCast(steps)));
     }
 
     /// Implements `recursiveSteps` for Solver; calls into `Network.recursiveSteps`.
-    pub fn recursiveSteps(self: *NetworkSolver, allocator: std.mem.Allocator) !bool {
+    pub fn recursiveSteps(self: *const NetworkSolver, allocator: std.mem.Allocator) !bool {
         return self.network.recursiveSteps(allocator);
     }
 
     /// Implements `relax` for Solver; calls into `Network.relax`, which is
     /// not yet implemented and will always return an error.
-    pub fn relax(self: *NetworkSolver, _: std.mem.Allocator, _: usize, _: f64) !bool {
+    pub fn relax(self: *const NetworkSolver, _: std.mem.Allocator, _: usize, _: f64) !bool {
         return self.network.relax();
     }
 
     /// Implements `flush` for Solver; calls into `Network.flush`.
-    pub fn flush(self: *NetworkSolver) !bool {
+    pub fn flush(self: *const NetworkSolver) !bool {
         return self.network.flush();
     }
 
     /// Implements `loadSensors` for Solver; calls into `Network.loadSensors`.
-    pub fn loadSensors(self: *NetworkSolver, sensors: []f64) !void {
+    pub fn loadSensors(self: *const NetworkSolver, sensors: []const f64) !void {
         return self.network.loadSensors(sensors);
     }
 
     /// Implements `readOutputs` for Solver; calls into `Network.readOutputs`.
-    pub fn readOutputs(self: *NetworkSolver, allocator: std.mem.Allocator) ![]f64 {
+    pub fn readOutputs(self: *const NetworkSolver, allocator: std.mem.Allocator) ![]f64 {
         return self.network.readOutputs(allocator);
     }
 
     /// Implements `nodeCount` for Solver; calls into `Network.nodeCount`.
-    pub fn nodeCount(self: *NetworkSolver) usize {
+    pub fn nodeCount(self: *const NetworkSolver) usize {
         return self.network.nodeCount();
     }
 
     /// Implements `linkCount` for Solver; calls into `Network.linkCount`.
-    pub fn linkCount(self: *NetworkSolver) usize {
+    pub fn linkCount(self: *const NetworkSolver) usize {
         return self.network.linkCount();
     }
 };
@@ -674,6 +688,7 @@ fn buildDisconnectedNetwork(allocator: std.mem.Allocator) !*Network {
     return Network.init(allocator, in, out, all_nodes, 0);
 }
 
+/// Builds the Network used in tests: 2 inputs, a bias node, 3 hidden nodes and 2 outputs. The caller owns it.
 pub fn buildNetwork(allocator: std.mem.Allocator) !*Network {
     var all_nodes = try allocator.alloc(*NNode, 8);
     all_nodes[0] = try NNode.init(allocator, 1, .input);
@@ -707,6 +722,8 @@ pub fn buildNetwork(allocator: std.mem.Allocator) !*Network {
     return Network.init(allocator, in, out, all_nodes, 0);
 }
 
+/// Builds the modular Network used in tests: 2 inputs, a bias node, 3 hidden nodes and 2 outputs, with a control node
+/// multiplying the outputs of two hidden nodes into the third. The caller owns it.
 pub fn buildModularNetwork(allocator: std.mem.Allocator) !*Network {
     var all_nodes = try allocator.alloc(*NNode, 8);
     all_nodes[0] = try NNode.init(allocator, 1, .input); // INPUT 1
@@ -764,8 +781,25 @@ test "Modular Network activate" {
         try std.testing.expect(res);
     }
 
-    try std.testing.expectEqual(@as(f64, 1237.5), net.outputs[0].activation);
-    try std.testing.expectEqual(@as(f64, 3575.0), net.outputs[1].activation);
+    try std.testing.expectEqual(1237.5, net.outputs[0].activation);
+    try std.testing.expectEqual(3575, net.outputs[1].activation);
+}
+
+test "Network graph built on first use" {
+    const allocator = std.testing.allocator;
+    var net = try buildModularNetwork(allocator);
+    defer net.deinit(allocator);
+    try std.testing.expect(!net.graph_built);
+    try std.testing.expectEqual(0, net.graph.vertices.count());
+
+    const graph = try net.getGraph(allocator);
+    try std.testing.expect(net.graph_built);
+    try std.testing.expectEqual(&net.graph, graph);
+    // every node is an end of some link: the base nodes' outgoing links and the control node's links
+    try std.testing.expectEqual(net.nodeCount(), graph.vertices.count());
+    // a second call returns the same graph
+    try std.testing.expectEqual(graph, try net.getGraph(allocator));
+    try std.testing.expectEqual(net.nodeCount(), graph.vertices.count());
 }
 
 test "Network max activation depth (simple)" {
@@ -775,9 +809,7 @@ test "Network max activation depth (simple)" {
     var net = try buildNetwork(allocator);
     defer net.deinit(allocator);
     const depth = try net.maxActivationDepth(allocator, rand);
-    try std.testing.expectEqual(@as(i64, 3), depth);
-
-    // TODO: log network activation path
+    try std.testing.expectEqual(3, depth);
 }
 
 test "Modular Network max activation depth" {
@@ -787,9 +819,7 @@ test "Modular Network max activation depth" {
     var net = try buildModularNetwork(allocator);
     defer net.deinit(allocator);
     const depth = try net.maxActivationDepth(allocator, rand);
-    try std.testing.expectEqual(@as(i64, 4), depth);
-
-    // TODO: log network activation path
+    try std.testing.expectEqual(4, depth);
 }
 
 test "Network max activation depth (no hidden or control)" {
@@ -799,7 +829,7 @@ test "Network max activation depth (no hidden or control)" {
     var net = try buildPlainNetwork(allocator);
     defer net.deinit(allocator);
     const depth = try net.maxActivationDepth(allocator, rand);
-    try std.testing.expectEqual(@as(i64, 1), depth);
+    try std.testing.expectEqual(1, depth);
 }
 
 test "Network max activation depth capped (simple)" {
@@ -807,10 +837,7 @@ test "Network max activation depth capped (simple)" {
     var net = try buildNetwork(allocator);
     defer net.deinit(allocator);
     const depth = try net.maxActivationDepthCapped(0);
-    try std.testing.expectEqual(@as(i64, 3), depth);
-
-    // TODO: log network activation path
-
+    try std.testing.expectEqual(3, depth);
 }
 
 test "Network max activation depth (simple - exceed cap)" {
@@ -818,7 +845,7 @@ test "Network max activation depth (simple - exceed cap)" {
     var net = try buildNetwork(allocator);
     defer net.deinit(allocator);
     const depth = try net.maxActivationDepthCapped(2);
-    try std.testing.expectEqual(@as(i64, 2), depth);
+    try std.testing.expectEqual(2, depth);
 }
 
 test "Modular Network max activation depth capped" {
@@ -883,8 +910,6 @@ test "Network recursive steps" {
 
     const relaxed = try net.recursiveSteps(allocator);
     try std.testing.expect(relaxed);
-
-    // TODO: log network activation path
 }
 
 test "Network forward steps (disconnected)" {
@@ -905,7 +930,7 @@ test "Network load sensors" {
     for (net.getAllNodes()) |node| {
         if (node.isSensor()) {
             try std.testing.expectEqual(node.activation, sensors[counter]);
-            try std.testing.expectEqual(@as(i32, 1), node.activations_count);
+            try std.testing.expectEqual(1, node.activations_count);
             counter += 1;
         }
     }
@@ -925,12 +950,12 @@ test "Network flush" {
     try std.testing.expect(res);
 
     for (net.getAllNodes()) |node| {
-        try std.testing.expectEqual(@as(i32, 0), node.activations_count);
-        try std.testing.expectEqual(@as(f64, 0), node.activation);
+        try std.testing.expectEqual(0, node.activations_count);
+        try std.testing.expectEqual(0, node.activation);
 
         // Check activation and time delayed activation
-        try std.testing.expectEqual(@as(f64, 0), node.getActiveOut());
-        try std.testing.expectEqual(@as(f64, 0), node.getActiveOutTd());
+        try std.testing.expectEqual(0, node.getActiveOut());
+        try std.testing.expectEqual(0, node.getActiveOutTd());
     }
 }
 
@@ -939,7 +964,7 @@ test "Network node count" {
     var net = try buildNetwork(allocator);
     defer net.deinit(allocator);
 
-    try std.testing.expectEqual(@as(usize, 8), net.nodeCount());
+    try std.testing.expectEqual(8, net.nodeCount());
 }
 
 test "Network link count" {
@@ -947,7 +972,7 @@ test "Network link count" {
     var net = try buildNetwork(allocator);
     defer net.deinit(allocator);
 
-    try std.testing.expectEqual(@as(usize, 8), net.linkCount());
+    try std.testing.expectEqual(8, net.linkCount());
 }
 
 test "Network fast network solver" {
@@ -959,8 +984,24 @@ test "Network fast network solver" {
     defer solver.deinit(allocator);
 
     // check solver structure
-    try std.testing.expectEqual(@as(usize, @intCast(net.nodeCount())), solver.nodeCount());
-    try std.testing.expectEqual(@as(usize, @intCast(net.linkCount())), solver.linkCount());
+    try std.testing.expectEqual(net.nodeCount(), solver.nodeCount());
+    try std.testing.expectEqual(net.linkCount(), solver.linkCount());
+}
+
+test "Network fast network solver copies the Network's id and name" {
+    const allocator = std.testing.allocator;
+    var net = try buildNetwork(allocator);
+    defer net.deinit(allocator);
+    net.id = 123456;
+    net.name = "test network";
+
+    var solver = try net.fastNetworkSolver(allocator);
+    defer solver.deinit(allocator);
+    const fmm: *FastModularNetworkSolver = @ptrCast(@alignCast(solver.ptr));
+    try std.testing.expectEqual(net.id, fmm.id);
+    try std.testing.expectEqualStrings(net.name, fmm.name);
+    // the solver owns its copy of the name
+    try std.testing.expect(net.name.ptr != fmm.name.ptr);
 }
 
 test "Network activate steps with zero activation steps" {
@@ -1003,10 +1044,10 @@ test "Network without control nodes (regression #3, #4)" {
     var net = try buildNetwork(allocator);
     defer net.deinit(allocator);
 
-    try std.testing.expectEqual(@as(usize, 0), net.control_nodes.len);
-    try std.testing.expectEqual(@as(i64, 3), try net.maxActivationDepthCapped(0));
-    try std.testing.expectEqual(@as(i64, 3), try net.maxActivationDepthCapped(0));
-    try std.testing.expectEqual(@as(i64, 3), try net.maxActivationDepth(allocator, rand));
+    try std.testing.expectEqual(0, net.control_nodes.len);
+    try std.testing.expectEqual(3, try net.maxActivationDepthCapped(0));
+    try std.testing.expectEqual(3, try net.maxActivationDepthCapped(0));
+    try std.testing.expectEqual(3, try net.maxActivationDepth(allocator, rand));
     for (net.all_nodes) |n| try std.testing.expect(!n.visited);
 }
 
@@ -1018,11 +1059,11 @@ test "Network is recurrent" {
     const nodes = net.all_nodes;
     var visited: i64 = 0; // the count of times the node was visited
     try std.testing.expect(!net.isRecurrent(nodes[0], nodes[7], &visited, 32));
-    try std.testing.expectEqual(@as(i64, 1), visited);
+    try std.testing.expectEqual(1, visited);
 
     // Introduce recurrence
     visited = 0;
     _ = try nodes[4].addIncoming(allocator, nodes[7], 3.0);
     try std.testing.expect(net.isRecurrent(nodes[5], nodes[7], &visited, 32));
-    try std.testing.expectEqual(@as(i64, 5), visited);
+    try std.testing.expectEqual(5, visited);
 }

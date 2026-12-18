@@ -2,6 +2,7 @@
 zig-out/
 zig-pkg/
 out/
+out-*/
 examples/maze/out/
 examples/retina/out/
 .DS_Store

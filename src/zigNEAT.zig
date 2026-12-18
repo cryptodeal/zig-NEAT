@@ -1,9 +1,5 @@
 const std = @import("std");
 
-pub const std_options: std.Options = .{
-    .logFn = @import("log.zig").customLog,
-};
-
 const options = @import("opts.zig");
 const trait = @import("trait.zig");
 
@@ -44,8 +40,8 @@ pub const HyperNEATContext = options.HyperNEATContext;
 /// The ES-HyperNEAT algorithm execution options.
 pub const ESHyperNEATContext = options.ESHyperNEATContext;
 
-// /// Wraps `std.log` to provide granulated control of logging outputs.
-// pub const NeatLogger = @import("log.zig");
+/// Leveled logger built on `std.log` (silent in tests).
+pub const log = @import("log.zig");
 
 /// Grouped parameters shared by varying structures during genetic evolution.
 pub const Trait = trait.Trait;

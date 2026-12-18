@@ -1,8 +1,8 @@
 const std = @import("std");
 const argsParser = @import("args");
 const zig_neat = @import("zigNEAT");
+const neat_log = zig_neat.log;
 
-// const NeatLogger = zig_neat.NeatLogger;
 const Population = zig_neat.genetics.Population;
 const Organism = zig_neat.genetics.Organism;
 const Options = zig_neat.Options;
@@ -27,8 +27,6 @@ const non_markov_long_max_steps: f64 = 100000;
 
 // maximal number of time steps for Non-Markov generalization run
 const non_markov_generalization_max_steps: f64 = 1000;
-
-// var logger = NeatLogger{ .log_level = std.log.Level.info };
 
 const ActionType = enum(u8) {
     continuous,
@@ -61,6 +59,8 @@ const CartPole = struct {
     pole_pos_sum: f64 = 0,
     pole_velocity_sum: f64 = 0,
 
+    /// Allocates a double pole balancing simulator; `markov` selects the Markov variant, where the velocities are
+    /// inputs. The caller owns it.
     pub fn init(allocator: std.mem.Allocator, markov: bool) !*CartPole {
         const self: *CartPole = try allocator.create(CartPole);
         self.* = .{
@@ -71,13 +71,17 @@ const CartPole = struct {
         return self;
     }
 
-    pub fn deinit(self: *CartPole, allocator: std.mem.Allocator) void {
+    /// Frees the simulator's state and the simulator itself.
+    pub fn deinit(self: *const CartPole, allocator: std.mem.Allocator) void {
         allocator.free(self.state);
         allocator.free(self.jiggle_step);
         allocator.destroy(self);
     }
 
-    pub fn evalNet(self: *CartPole, allocator: std.mem.Allocator, net: *Network, action_type: ActionType) !f64 {
+    /// Runs the network on the simulator until a pole falls or the step limit for the experiment variant is reached,
+    /// and returns the fitness: the number of balanced steps, or Gruau's anti-oscillation fitness in the non-Markov
+    /// variant. Returns 0 if the network's activation depth can't be found.
+    pub fn evalNet(self: *CartPole, allocator: std.mem.Allocator, net: *const Network, action_type: ActionType) !f64 {
         var non_markov_max = non_markov_generalization_max_steps;
         if (self.non_markov_long) {
             non_markov_max = non_markov_long_max_steps;
@@ -86,7 +90,7 @@ const CartPole = struct {
 
         // max depth of the network to be activated
         const net_depth = net.maxActivationDepthCapped(0) catch |err| {
-            std.log.warn("Failed to estimate activation depth of the network, skipping evaluation: {}", .{err});
+            neat_log.warn("Failed to estimate activation depth of the network, skipping evaluation: {}", .{err});
             return 0;
         };
 
@@ -120,8 +124,7 @@ const CartPole = struct {
                 const res = try net.activateSteps(allocator, net_depth);
                 if (!res) {
                     // If it loops, exit returning only fitness of 1 step
-                    std.log.warn("Failed to activate Network!", .{});
-                    // logger.err("Failed to activate Network!", .{}, @src());
+                    neat_log.warn("Failed to activate Network!", .{});
                     return 1;
                 }
 
@@ -192,8 +195,7 @@ const CartPole = struct {
                 } else {
                     // F = t / 1000
                     non_markov_fitness = 0.1 * @as(f64, @floatFromInt(self.balanced_time_steps)) / 1000;
-                    std.log.debug("Balanced time steps: {d}, jiggle: {d} ***\n", .{ self.balanced_time_steps, jiggle_total });
-                    // logger.debug("Balanced time steps: {d}, jiggle: {d} ***\n", .{ self.balanced_time_steps, jiggle_total }, @src());
+                    neat_log.debug("Balanced time steps: {d}, jiggle: {d} ***\n", .{ self.balanced_time_steps, jiggle_total });
                 }
                 return non_markov_fitness;
             } else {
@@ -234,7 +236,7 @@ const CartPole = struct {
         }
     }
 
-    fn step(_: *CartPole, action: f64, st: []f64, derivs: []f64) void {
+    fn step(_: *const CartPole, action: f64, st: []const f64, derivs: []f64) void {
         const mup: f64 = 0.000002;
         const gravity: f64 = -9.8;
         const force_mag: f64 = 10; // [N]
@@ -268,7 +270,7 @@ const CartPole = struct {
         derivs[5] = -0.75 * (derivs[1] * cos_theta2 + g_sin_theta2 + temp2) / length2;
     }
 
-    fn rk4(self: *CartPole, f: f64, dydx: []f64, yout: []f64, tau: f64) void {
+    fn rk4(self: *const CartPole, f: f64, dydx: []f64, yout: []f64, tau: f64) void {
         var yt: [6]f64 = @splat(0);
         var dym: [6]f64 = @splat(0);
         var dyt: [6]f64 = @splat(0);
@@ -308,7 +310,7 @@ const CartPole = struct {
         }
     }
 
-    fn outsideBounds(self: *CartPole) bool {
+    fn outsideBounds(self: *const CartPole) bool {
         const failure_angle: f64 = thirty_six_degress;
         return self.state[0] < -2.4 or self.state[0] > 2.4 or self.state[2] < -failure_angle or self.state[2] > failure_angle or self.state[4] < -failure_angle or self.state[4] > failure_angle;
     }
@@ -339,8 +341,13 @@ const CartPole = struct {
 
 const Cart2PoleGenerationEvaluator = struct {
     data: *Cart2PoleData,
+    /// The output path to store execution results.
+    output_path: []const u8,
 
-    pub fn generationEvaluate(self: *Cart2PoleGenerationEvaluator, allocator: std.mem.Allocator, _: std.Io, _: std.Random, opts: *Options, pop: *Population, epoch: *Generation) !void {
+    /// Evaluates every organism of the population on the double pole balancing task, then fills the epoch's statistics.
+    /// For the non-Markov variant the best organism is also run on the long run and generalization tests to decide
+    /// whether the epoch is solved.
+    pub fn generationEvaluate(self: *Cart2PoleGenerationEvaluator, allocator: std.mem.Allocator, io: std.Io, rand: std.Random, opts: *const Options, pop: *Population, epoch: *Generation) !void {
         var cart_pole = try CartPole.init(allocator, self.data.markov);
         defer cart_pole.deinit(allocator);
 
@@ -442,8 +449,7 @@ const Cart2PoleGenerationEvaluator = struct {
                                 const generalized = try self.orgEval(allocator, champion.?, cart_pole);
                                 if (generalized) {
                                     generalization_score += 1;
-                                    std.log.info("x: {d}, xv: {d}, t1: {d}, t2: {d}, angle: {d}", .{ cart_pole.state[0], cart_pole.state[1], cart_pole.state[2], cart_pole.state[4], thirty_six_degress });
-                                    // logger.debug("x: {d}, xv: {d}, t1: {d}, t2: {d}, angle: {d}", .{ cart_pole.state[0], cart_pole.state[1], cart_pole.state[2], cart_pole.state[4], thirty_six_degress }, @src());
+                                    neat_log.debug("x: {d}, xv: {d}, t1: {d}, t2: {d}, angle: {d}", .{ cart_pole.state[0], cart_pole.state[1], cart_pole.state[2], cart_pole.state[4], thirty_six_degress });
                                 }
                             }
                         }
@@ -452,8 +458,7 @@ const Cart2PoleGenerationEvaluator = struct {
 
                 if (generalization_score >= 200) {
                     // The generalization test winner
-                    std.log.info("The non-Markov champion found! (Generalization Score = {d})", .{generalization_score});
-                    // logger.info("The non-Markov champion found! (Generalization Score = {d})", .{generalization_score}, @src());
+                    neat_log.info("The non-Markov champion found! (Generalization Score = {d})", .{generalization_score});
 
                     champion.?.fitness = @as(f64, @floatFromInt(generalization_score));
                     champion.?.is_winner = true;
@@ -463,14 +468,12 @@ const Cart2PoleGenerationEvaluator = struct {
                     epoch.winner_evals = opts.pop_size * epoch.id + @as(usize, @intCast(champion.?.genotype.id));
                     epoch.champion = champion.?;
                 } else {
-                    std.log.info("The non-Markov champion unable to generalize", .{});
-                    // logger.info("The non-Markov champion missed the 100'000 run test", .{}, @src());
+                    neat_log.info("The non-Markov champion unable to generalize", .{});
                     champion.?.fitness = champion_fitness; // Restore champ's fitness
                     champion.?.is_winner = false;
                 }
             } else {
-                std.log.info("The non-Markov champion missed the 100'000 run test", .{});
-                // logger.info("The non-Markov champion missed the 100'000 run test", .{}, @src());
+                neat_log.info("The non-Markov champion missed the 100'000 run test", .{});
                 champion.?.fitness = champion_fitness; // Restore champ's fitness
                 champion.?.is_winner = false;
             }
@@ -479,14 +482,12 @@ const Cart2PoleGenerationEvaluator = struct {
         // Fill statistics about current epoch
         try epoch.fillPopulationStatistics(allocator, pop);
 
-        // TODO: Only print to file every print_every generation
-        if (epoch.solved) {
-            // print winner organism
-            var org: *Organism = epoch.champion.?;
-            const depth = try (try org.getPhenotype(allocator)).maxActivationDepthCapped(0);
-            std.log.debug("Activation depth of the winner: {d}\n", .{depth});
+        // Only print to file every print_every generation
+        if (shouldDumpPopulation(opts, epoch)) try dumpPopulation(allocator, io, self.output_path, pop, epoch);
 
-            // TODO: write winner's genome to file (not implemented yet)
+        if (epoch.solved) {
+            // print winner organism's statistics and dump its genome
+            dumpWinner(allocator, io, rand, "pole2_winner_genome", self.output_path, epoch);
         }
     }
 
@@ -495,13 +496,11 @@ const Cart2PoleGenerationEvaluator = struct {
         // Try to balance a pole now
         org.fitness = try cart_pole.evalNet(allocator, (try org.getPhenotype(allocator)), self.data.action_type);
 
-        std.log.debug("Organism {d}\tfitness: {d}", .{ org.genotype.id, org.fitness });
-        // logger.debug("Organism {d}\tfitness: {d}", .{ org.genotype.id, org.fitness }, @src());
+        neat_log.debug("Organism {d}\tfitness: {d}", .{ org.genotype.id, org.fitness });
 
         // DEBUG CHECK if organism is damaged
         if (!(cart_pole.non_markov_long and cart_pole.generalization_test) and org.checkChampionChildDamaged()) {
-            std.log.warn("ORGANISM DEGRADED:\n{f}", .{org.genotype});
-            // logger.warn("ORGANISM DEGRADED:\n{any}", .{org.genotype}, @src());
+            neat_log.warn("ORGANISM DEGRADED:\n{f}", .{org.genotype});
         }
 
         // Decide if it's a winner, in Markov Case
@@ -529,9 +528,9 @@ const Cart2PoleGenerationEvaluator = struct {
     }
 };
 
-/// Parallel version of `Cart2PoleGenerationEvaluator` (goNEAT `cartDoublePoleParallelGenerationEvaluator`): the
-/// organisms of a generation are evaluated by a pool of `max_workers` workers, each with its own `CartPole`
-/// simulator. As in goNEAT, it doesn't run the non-Markov champion's long run and generalization tests.
+/// Parallel version of `Cart2PoleGenerationEvaluator`: the organisms of a generation are evaluated by a pool of
+/// `max_workers` workers, each with its own `CartPole` simulator. It doesn't run the non-Markov champion's long run and
+/// generalization tests.
 const Cart2PoleParallelGenerationEvaluator = struct {
     base: Cart2PoleGenerationEvaluator,
     /// The maximal number of concurrent workers.
@@ -542,7 +541,7 @@ const Cart2PoleParallelGenerationEvaluator = struct {
         organisms: []*Organism,
         /// The winner flag of each organism, by index in `organisms`.
         winners: []bool,
-        /// The index of the next organism to evaluate (Go's jobs channel).
+        /// The index of the next organism to evaluate.
         next: std.atomic.Value(usize) = .init(0),
         mu: std.Io.Mutex = .init,
         /// The first error returned by a worker, if any.
@@ -570,15 +569,17 @@ const Cart2PoleParallelGenerationEvaluator = struct {
         }
     }
 
-    pub fn generationEvaluate(self: *Cart2PoleParallelGenerationEvaluator, allocator: std.mem.Allocator, io: std.Io, _: std.Random, opts: *Options, pop: *Population, epoch: *Generation) !void {
+    /// Evaluates the organisms of the population on the worker pool, then fills the epoch's statistics. Returns
+    /// `error.DuplicateOrganismId` if two organisms share a genome ID.
+    pub fn generationEvaluate(self: *Cart2PoleParallelGenerationEvaluator, allocator: std.mem.Allocator, io: std.Io, rand: std.Random, opts: *const Options, pop: *Population, epoch: *Generation) !void {
         const organisms = pop.organisms.items;
-        // as goNEAT's organism mapping, refuse duplicate genome IDs
+        // refuse duplicate genome IDs, which would map two organisms to one result
         var ids: std.AutoHashMapUnmanaged(i64, void) = .empty;
         defer ids.deinit(allocator);
         for (organisms) |org| {
             const gop = try ids.getOrPut(allocator, org.genotype.id);
             if (gop.found_existing) {
-                std.log.err("organism with {d} already exists in mapping", .{org.genotype.id});
+                neat_log.err("organism with {d} already exists in mapping", .{org.genotype.id});
                 return error.DuplicateOrganismId;
             }
         }
@@ -616,25 +617,78 @@ const Cart2PoleParallelGenerationEvaluator = struct {
         // Fill statistics about current epoch
         try epoch.fillPopulationStatistics(allocator, pop);
 
+        // the parallel evaluator doesn't dump the population
         if (epoch.solved) {
-            // print winner organism's statistics
-            var org: *Organism = epoch.champion.?;
-            const depth = try (try org.getPhenotype(allocator)).maxActivationDepthCapped(0);
-            std.log.debug("Activation depth of the winner: {d}\n", .{depth});
+            // print winner organism's statistics and dump its genome
+            dumpWinner(allocator, io, rand, "pole2_parallel_winner_genome", self.base.output_path, epoch);
         }
     }
 };
 
-/// The experiments this example runs (goNEAT executor's `-experiment` values).
+/// Returns true if the population should be dumped this generation: when the epoch is solved or every `print_every`
+/// generation.
+fn shouldDumpPopulation(opts: *const Options, epoch: *const Generation) bool {
+    return epoch.solved or (opts.print_every > 0 and epoch.id % opts.print_every == 0);
+}
+
+/// Writes the population to the trial's output directory; the error is logged and returned.
+fn dumpPopulation(allocator: std.mem.Allocator, io: std.Io, out_dir: []const u8, pop: *Population, epoch: *const Generation) !void {
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    _ = zig_neat.experiment.writePopulationPlain(allocator, io, out_dir, pop, epoch, &path_buf) catch |err| {
+        neat_log.err("Failed to dump population, reason: {any}\n", .{err});
+        return err;
+    };
+}
+
+/// Writes an optimal organism's genome to the trial's output directory; errors are logged.
+fn dumpOptimalGenome(allocator: std.mem.Allocator, io: std.Io, genome_file: []const u8, out_dir: []const u8, org: *const Organism, epoch: *const Generation) void {
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (zig_neat.experiment.writeGenomePlain(allocator, io, genome_file, out_dir, org, epoch, &path_buf)) |path| {
+        neat_log.info("Dumped optimal genome to: {s}\n", .{path});
+    } else |err| {
+        neat_log.err("Failed to dump optimal genome, reason: {any}\n", .{err});
+    }
+}
+
+/// Logs the activation depth and paths of the epoch's winner, then writes its genome and its phenotype's Cytoscape JSON
+/// graph to the trial's output directory; errors are logged.
+fn dumpWinner(allocator: std.mem.Allocator, io: std.Io, rand: std.Random, genome_file: []const u8, out_dir: []const u8, epoch: *const Generation) void {
+    const org = epoch.champion.?;
+    zig_neat.experiment.printActivationDepth(allocator, rand, org, true) catch |err| {
+        neat_log.err("Failed to print activation depth of the winner, reason: {any}\n", .{err});
+    };
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (zig_neat.experiment.writeGenomePlain(allocator, io, genome_file, out_dir, org, epoch, &path_buf)) |path| {
+        neat_log.info("Generation #{d} winner's genome dumped to: {s}\n", .{ epoch.id, path });
+    } else |err| {
+        neat_log.err("Failed to dump winner organism's genome, reason: {any}\n", .{err});
+    }
+    // the winner's phenotype as a Cytoscape JSON graph
+    if (zig_neat.experiment.writeGenomeCytoscapeJson(allocator, io, genome_file, out_dir, org, epoch, &path_buf)) |path| {
+        neat_log.info("Generation #{d} winner's phenome Cytoscape JSON graph dumped to: {s}\n", .{ epoch.id, path });
+    } else |err| {
+        neat_log.err("Failed to dump winner organism's phenome Cytoscape JSON graph, reason: {any}\n", .{err});
+    }
+}
+
+/// The experiments this example runs.
 const ExperimentName = enum { cart_2pole_markov, @"cart_2pole_non-markov", cart_2pole_markov_parallel };
 
-/// The command line options: `--experiment <name>` and `--max_workers <n>`.
+/// The command line options: `--experiment <name>`, `--out <dir>`, `--max_workers <n>`, `--log_level <debug|info|warn|error>`
+/// and `--seed <n>` (-1 = the current time).
 const BuildOptions = struct {
     experiment: ExperimentName = .cart_2pole_markov,
-    /// The maximum number of concurrent workers (goNEAT executor's `-max_workers`, default 50).
+    /// The output directory to store results.
+    out: []const u8 = "out",
+    /// The maximum number of concurrent workers.
     max_workers: usize = 50,
+    /// The logger level, overriding the one set in the options.
+    log_level: ?neat_log.Level = null,
+    /// The seed for the random number generator; -1 uses the current time.
+    seed: i64 = -1,
 };
 
+/// Runs the double pole balancing experiment with the options from the command line.
 pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
     const cli_args = try argsParser.parseForCurrentProcess(BuildOptions, init, .print);
@@ -644,20 +698,33 @@ pub fn main(init: std.process.Init) !void {
     const options_path = if (markov) "data/pole2_markov.neat" else "data/pole2_non-markov.neat";
     const genome_path = if (markov) "data/pole2_markov_startgenes" else "data/pole2_non-markov_startgenes";
 
-    var opts: *Options = try Options.readOptions(allocator, init.io, options_path);
+    var opts: *Options = try Options.neat.readFile(allocator, init.io, options_path);
     defer opts.deinit(allocator);
+    // the command line log level overrides the one set in the options
+    if (cli.log_level) |level| neat_log.init(level);
 
     // initialize Genome
-    var start_genome = try Genome.readFromFile(allocator, init.io, genome_path);
+    var start_genome = try Genome.neat.readFile(allocator, init.io, genome_path);
     defer start_genome.deinit(allocator);
+
+    // back up the results of a previous run and create the output directory
+    var backup_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const backup_path = zig_neat.experiment.backupOutDir(allocator, init.io, cli.out, &backup_path_buf) catch |err| {
+        neat_log.err("Failed to do previous results backup: {any}", .{err});
+        return err;
+    };
+    if (backup_path) |path| neat_log.info("Previous results moved to: {s}\n", .{path});
 
     var experiment = try Experiment.init(allocator, 0);
     defer experiment.deinit(allocator);
+    // the `.dat` file is named after the experiment
+    experiment.name = @tagName(cli.experiment);
     try experiment.trials.ensureTotalCapacityPrecise(allocator, opts.num_runs);
 
-    var seed: [8]u8 = undefined;
-    init.io.random(&seed);
-    var prng = std.Random.DefaultPrng.init(std.mem.readInt(u64, &seed, .little));
+    // the random seed (-1 = the current time). Any `std.Random` implementation can be seeded with it, since
+    // `Experiment.execute` takes a `std.Random`.
+    const rand_seed = zig_neat.experiment.resolveRandSeed(init.io, cli.seed);
+    var prng = std.Random.DefaultPrng.init(rand_seed);
 
     var ctx = Cart2PoleData{
         .markov = markov,
@@ -666,6 +733,7 @@ pub fn main(init: std.process.Init) !void {
 
     var cart2pole_eval = Cart2PoleGenerationEvaluator{
         .data = &ctx,
+        .output_path = cli.out,
     };
     var parallel_eval = Cart2PoleParallelGenerationEvaluator{
         .base = cart2pole_eval,
@@ -677,17 +745,35 @@ pub fn main(init: std.process.Init) !void {
         .cart_2pole_markov_parallel => GenerationEvaluator.init(&parallel_eval),
     };
 
+    experiment.rand_seed = rand_seed;
     try experiment.execute(allocator, init.io, prng.random(), opts, start_genome, evaluator, null);
 
+    // print the experiment statistics, then the random seed used, so the run can be repeated with `--seed`
+    var stdout_buf: [1024]u8 = undefined;
+    var stdout = std.Io.File.stdout().writer(init.io, &stdout_buf);
+    try experiment.printStatistics(allocator, &stdout.interface);
+    try stdout.interface.print("\n>>> Random seed: {d}\n", .{rand_seed});
+    try stdout.interface.flush();
+
+    // save the experiment data
+    var dat_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dat_path = try zig_neat.experiment.writeExperimentData(init.io, cli.out, experiment, &dat_path_buf);
+    neat_log.info("Experiment data saved to: {s}\n", .{dat_path});
+
+    // save the experiment results as NumPy NPZ
+    var npz_path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const npz_path = try zig_neat.experiment.writeExperimentNpz(init.io, cli.out, experiment, &npz_path_buf);
+    neat_log.info("Experiment results saved as NPZ to: {s}\n", .{npz_path});
+
     const res = experiment.avgWinnerStats();
-    std.log.info("avg_winner_stats: {any}\n", .{res});
+    neat_log.info("avg_winner_stats: {any}\n", .{res});
 }
 
 fn expectInRange(value: f64, min: f64, max: f64) !void {
     try std.testing.expect(value >= min and value <= max);
 }
 
-fn countSolvedTrials(experiment: *Experiment) usize {
+fn countSolvedTrials(experiment: *const Experiment) usize {
     var solved: usize = 0;
     for (experiment.trials.items) |t| {
         if (t.solved()) solved += 1;
@@ -695,15 +781,19 @@ fn countSolvedTrials(experiment: *Experiment) usize {
     return solved;
 }
 
+/// Test results are logged at info level, which `zig build test` hides by default.
+const test_log = std.log.scoped(.cart2pole_test);
+const floats = zig_neat.experiment.floats;
+
 const Cart2PoleTestBounds = struct { min_nodes: f64, max_nodes: f64, min_genes: f64, max_genes: f64 };
 
 /// Runs a 5 trials experiment; `parallel_workers` selects the parallel evaluator with that many workers.
 fn runCart2PoleTest(options_path: []const u8, genome_path: []const u8, markov: bool, parallel_workers: ?usize, bounds: Cart2PoleTestBounds) !void {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
-    var opts: *Options = try Options.readOptions(allocator, io, options_path);
+    var opts = try Options.neat.readFile(allocator, io, options_path);
     defer opts.deinit(allocator);
-    var start_genome = try Genome.readFromFile(allocator, io, genome_path);
+    var start_genome = try Genome.neat.readFile(allocator, io, genome_path);
     defer start_genome.deinit(allocator);
 
     opts.num_runs = 5;
@@ -711,7 +801,13 @@ fn runCart2PoleTest(options_path: []const u8, genome_path: []const u8, markov: b
     defer experiment.deinit(allocator);
 
     var ctx = Cart2PoleData{ .markov = markov, .action_type = .continuous };
-    var cart2pole_eval = Cart2PoleGenerationEvaluator{ .data = &ctx };
+    // goNEAT's tests write to `out/pole2_*_test`; here the results go to a temporary directory
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const out_dir = try std.fmt.allocPrint(allocator, ".zig-cache/tmp/{s}/out", .{tmp.sub_path});
+    defer allocator.free(out_dir);
+
+    var cart2pole_eval = Cart2PoleGenerationEvaluator{ .data = &ctx, .output_path = out_dir };
     var parallel_eval = Cart2PoleParallelGenerationEvaluator{ .base = cart2pole_eval, .max_workers = parallel_workers orelse 1 };
     const evaluator = if (parallel_workers != null) GenerationEvaluator.init(&parallel_eval) else GenerationEvaluator.init(&cart2pole_eval);
     // to make sure we have predictable results
@@ -724,27 +820,45 @@ fn runCart2PoleTest(options_path: []const u8, genome_path: []const u8, markov: b
     try expectInRange(stats.avg_genes, bounds.min_genes, bounds.max_genes);
     const max_evals: f64 = @floatFromInt(opts.pop_size * opts.num_generations);
     try std.testing.expect(stats.avg_evals < max_evals);
+    test_log.info("Average nodes: {d:.1}, genes: {d:.1}, evals: {d:.1}", .{ stats.avg_nodes, stats.avg_genes, stats.avg_evals });
+
+    // mean champion complexity, diversity and champion species age over all trials (logged only)
+    var mean_complexity: f64 = 0;
+    var mean_diversity: f64 = 0;
+    var mean_age: f64 = 0;
+    for (experiment.trials.items) |t| {
+        const complexities = try t.championsComplexities(allocator);
+        defer allocator.free(complexities);
+        mean_complexity += floats.mean(f64, complexities);
+        const diversity = try t.diversity(allocator);
+        defer allocator.free(diversity);
+        mean_diversity += floats.mean(f64, diversity);
+        const ages = try t.championSpeciesAges(allocator);
+        defer allocator.free(ages);
+        mean_age += floats.mean(f64, ages);
+    }
+    const trial_count: f64 = @floatFromInt(experiment.trials.items.len);
+    mean_complexity /= trial_count;
+    mean_diversity /= trial_count;
+    mean_age /= trial_count;
+    test_log.info("Mean best organisms: complexity={d:.1}, diversity={d:.1}, age={d:.1}", .{ mean_complexity, mean_diversity, mean_age });
 
     const solved = countSolvedTrials(experiment);
+    test_log.info("Trials solved/run: {d}/{d}", .{ solved, experiment.trials.items.len });
     try std.testing.expect(solved > 0);
 }
 
 // Run double pole-balancing experiment with Markov environment setup
-// (goNEAT `TestCartDoublePoleGenerationEvaluator_GenerationEvaluateMarkov`).
 test "Cart2Pole generation evaluator Markov" {
     try runCart2PoleTest("data/pole2_markov.neat", "data/pole2_markov_startgenes", true, null, .{ .min_nodes = 8, .max_nodes = 40, .min_genes = 7, .max_genes = 50 });
 }
 
 // Run double pole-balancing experiment with Non-Markov environment setup
-// (goNEAT `TestCartDoublePoleGenerationEvaluator_GenerationEvaluateNonMarkov`).
-// goNEAT also logs the best generalization score from the trials' champions; zig-NEAT frees each trial's
-// population when the trial ends, so champions can't be read back after `execute` returns.
 test "Cart2Pole generation evaluator Non-Markov" {
     try runCart2PoleTest("data/pole2_non-markov.neat", "data/pole2_non-markov_startgenes", false, null, .{ .min_nodes = 5, .max_nodes = 40, .min_genes = 5, .max_genes = 50 });
 }
 
 // Run double pole-balancing experiment with Markov environment setup using the parallel evaluator with 50 workers
-// (goNEAT `TestCartDoublePoleParallelGenerationEvaluator_GenerationEvaluate_Markov`).
 test "Cart2Pole parallel generation evaluator Markov" {
     try runCart2PoleTest("data/pole2_markov.neat", "data/pole2_markov_startgenes", true, 50, .{ .min_nodes = 8, .max_nodes = 40, .min_genes = 7, .max_genes = 50 });
 }

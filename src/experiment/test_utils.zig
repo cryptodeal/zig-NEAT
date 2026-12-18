@@ -1,4 +1,4 @@
-//! Test fixtures shared by the experiment unit tests (ports of goNEAT's experiment test helpers).
+//! Test fixtures shared by the experiment unit tests.
 
 const std = @import("std");
 
@@ -8,21 +8,30 @@ const Experiment = @import("experiment.zig").Experiment;
 const Organism = @import("../genetics/organism.zig").Organism;
 const buildTestGenome = @import("../genetics/genome.zig").buildTestGenome;
 
-pub const test_diversity: usize = 32;
-pub const test_winner_evals: usize = 12423;
-pub const test_winner_nodes: usize = 7;
-pub const test_winner_genes: usize = 5;
+/// The diversity of each test Generation.
+pub const test_diversity = 32;
+/// The winner's number of evaluations in each test Generation.
+pub const test_winner_evals = 12423;
+/// The winner's number of nodes in each test Generation.
+pub const test_winner_nodes = 7;
+/// The winner's number of genes in each test Generation.
+pub const test_winner_genes = 5;
 
+/// The Species ages of each test Generation.
 pub const test_age = [_]f64{ 1.0, 3.0, 4.0, 10.0 };
+/// The Organism complexities of each test Generation.
 pub const test_complexity = [_]f64{ 34.0, 21.0, 56.0, 15.0 };
+/// The Organism fitness values of each test Generation, before the champion's.
 pub const test_fitness = [_]f64{ 10.0, 30.0, 40.0 };
 
+/// Returns the champion's fitness for the Generation at `index` (`index` times e).
 pub fn fitnessScore(index: usize) f64 {
     return @as(f64, @floatFromInt(index)) * std.math.e;
 }
 
 /// Builds a solved test Generation with a champion Organism (owned by the caller, see `freeChampions`).
-/// goNEAT sets `Executed` to the current time; here the Generation id (in seconds) is used to keep tests deterministic.
+/// Its `executed` time is the Generation id (in seconds), to keep tests deterministic.
+// goNEAT sets `Executed` to the current time; the Generation id is used instead to keep tests deterministic.
 pub fn buildTestGenerationWithDuration(allocator: std.mem.Allocator, gen_id: usize, fitness: f64, duration: u64) !*Generation {
     const epoch = try Generation.init(allocator, gen_id, 0);
     errdefer epoch.deinit(allocator);
@@ -49,11 +58,15 @@ pub fn buildTestGenerationWithDuration(allocator: std.mem.Allocator, gen_id: usi
     return epoch;
 }
 
-/// goNEAT uses a random duration of 0-9 seconds; a deterministic one is used here.
+/// Builds a solved test Generation with a champion Organism (see `buildTestGenerationWithDuration`), taking 1 to 10
+/// seconds depending on `gen_id`.
+// goNEAT uses a random duration of 0-9 seconds; a deterministic one is used here.
 pub fn buildTestGeneration(allocator: std.mem.Allocator, gen_id: usize, fitness: f64) !*Generation {
     return buildTestGenerationWithDuration(allocator, gen_id, fitness, (@as(u64, gen_id % 10) + 1) * std.time.ns_per_s);
 }
 
+/// Builds a test Trial with id `id` and `num_generations` solved Generations, whose champions' fitness is multiplied by
+/// `fitness_multiplier`. Free it with `deinitTestTrial`.
 pub fn buildTestTrialWithFitnessMultiplier(allocator: std.mem.Allocator, id: usize, num_generations: usize, fitness_multiplier: f64) !*Trial {
     const trial = try Trial.init(allocator, id);
     errdefer deinitTestTrial(allocator, trial);
@@ -69,10 +82,13 @@ pub fn buildTestTrialWithFitnessMultiplier(allocator: std.mem.Allocator, id: usi
     return trial;
 }
 
+/// Builds a test Trial with id `id` and `num_generations` solved Generations. Free it with `deinitTestTrial`.
 pub fn buildTestTrial(allocator: std.mem.Allocator, id: usize, num_generations: usize) !*Trial {
     return buildTestTrialWithFitnessMultiplier(allocator, id, num_generations, 1.0);
 }
 
+/// Builds a test Trial with one solved Generation for each of the `durations` (in nanoseconds). Free it with
+/// `deinitTestTrial`.
 pub fn buildTestTrialWithGenerationsDuration(allocator: std.mem.Allocator, durations: []const u64) !*Trial {
     const trial = try Trial.init(allocator, 1);
     errdefer deinitTestTrial(allocator, trial);
@@ -87,6 +103,8 @@ pub fn buildTestTrialWithGenerationsDuration(allocator: std.mem.Allocator, durat
     return trial;
 }
 
+/// Builds a test Trial (see `buildTestTrial`) whose champions' phenotypes are already built. Free it with
+/// `deinitTestTrial`.
 pub fn buildTestTrialWithBestOrganismGenesis(allocator: std.mem.Allocator, id: usize, num_generations: usize) !*Trial {
     const trial = try buildTestTrial(allocator, id, num_generations);
     errdefer deinitTestTrial(allocator, trial);
@@ -111,19 +129,48 @@ pub fn createTrialsWithNSolved(allocator: std.mem.Allocator, exp: *Experiment, g
 }
 
 /// Frees the champion Organisms of the Trial's Generations (not owned by Generation).
-pub fn freeChampions(allocator: std.mem.Allocator, trial: *Trial) void {
+pub fn freeChampions(allocator: std.mem.Allocator, trial: *const Trial) void {
     for (trial.generations.items) |gen| {
         if (gen.champion) |c| c.deinit(allocator);
         gen.champion = null;
     }
 }
 
+/// Frees a test Trial and the champions of its Generations.
 pub fn deinitTestTrial(allocator: std.mem.Allocator, trial: *Trial) void {
     freeChampions(allocator, trial);
     trial.deinit(allocator);
 }
 
+/// Frees a test Experiment and the champions of its Trials' Generations.
 pub fn deinitTestExperiment(allocator: std.mem.Allocator, exp: *Experiment) void {
     for (exp.trials.items) |t| freeChampions(allocator, t);
     exp.deinit(allocator);
+}
+
+/// Checks that two Generations hold the same data, champion included (compared by its encoded fields).
+pub fn expectGenerationsEqual(expected: *const Generation, actual: *const Generation) !void {
+    try std.testing.expectEqual(expected.id, actual.id);
+    try std.testing.expectEqual(expected.executed.toNanoseconds(), actual.executed.toNanoseconds());
+    try std.testing.expectEqual(expected.duration, actual.duration);
+    try std.testing.expectEqual(expected.solved, actual.solved);
+    try std.testing.expectEqualSlices(f64, expected.fitness, actual.fitness);
+    try std.testing.expectEqualSlices(f64, expected.age, actual.age);
+    try std.testing.expectEqualSlices(f64, expected.complexity, actual.complexity);
+    try std.testing.expectEqual(expected.diversity, actual.diversity);
+    try std.testing.expectEqual(expected.winner_evals, actual.winner_evals);
+    try std.testing.expectEqual(expected.winner_nodes, actual.winner_nodes);
+    try std.testing.expectEqual(expected.winner_genes, actual.winner_genes);
+    try std.testing.expectEqual(expected.trial_id, actual.trial_id);
+
+    try std.testing.expectEqual(expected.champion == null, actual.champion == null);
+    const exp_org = expected.champion orelse return;
+    const act_org = actual.champion.?;
+    try std.testing.expectEqual(exp_org.fitness, act_org.fitness);
+    try std.testing.expectEqual(exp_org.is_winner, act_org.is_winner);
+    try std.testing.expectEqual(exp_org.generation, act_org.generation);
+    try std.testing.expectEqual(exp_org.expected_offspring, act_org.expected_offspring);
+    try std.testing.expectEqual(exp_org.error_value, act_org.error_value);
+    try std.testing.expectEqual(exp_org.genotype.id, act_org.genotype.id);
+    try std.testing.expect(try exp_org.genotype.isEql(act_org.genotype));
 }

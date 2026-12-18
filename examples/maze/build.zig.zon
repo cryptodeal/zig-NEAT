@@ -1,6 +1,6 @@
 .{
     .name = .maze,
-    .version = "0.0.2",
+    .version = "0.1.0",
     .fingerprint = 0x4915557e22d055d6,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{

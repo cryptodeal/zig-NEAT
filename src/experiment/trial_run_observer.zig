@@ -7,21 +7,23 @@ const Generation = @import("generation.zig").Generation;
 
 const Self = @This();
 
-// The type erased pointer to the TrialRunObserver implementation
+/// The type erased pointer to the TrialRunObserver implementation.
 ptr: *anyopaque,
+/// The TrialRunObserver implementation's functions.
 vtable: *const VTable,
 
+/// The functions a TrialRunObserver implements.
 pub const VTable = struct {
     /// Invoked to notify that new trial run just started.
     /// Invoked before any epoch evaluation in that trial run.
-    trialRunStarted: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, io: std.Io, trial: *Trial) void,
+    trialRunStarted: *const fn (*anyopaque, allocator: std.mem.Allocator, io: std.Io, trial: *Trial) void,
 
     /// Invoked to notify that the trial run just finished.
     /// Invoked after all epochs evaluated or successful solver found.
-    trialRunFinished: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, io: std.Io, trial: *Trial) void,
+    trialRunFinished: *const fn (*anyopaque, allocator: std.mem.Allocator, io: std.Io, trial: *Trial) void,
 
     /// Invoked to notify that evaluation of specific epoch completed.
-    epochEvaluated: *const fn (ctx: *anyopaque, trial: *Trial, epoch: *Generation) void,
+    epochEvaluated: *const fn (*anyopaque, trial: *Trial, epoch: *Generation) void,
 };
 
 /// Invoked to notify that new trial run just started.
@@ -54,12 +56,12 @@ pub fn init(observer: anytype) Self {
             self.trialRunStarted(allocator, io, trial);
         }
 
-        fn trialRunFinished(ctx: *anyopaque, allocator: std.mem.Allocator, io: std.Io, trial: *Trial) void {
+        fn trialRunFinished(ctx: *anyopaque, allocator: std.mem.Allocator, io: std.Io, trial: *const Trial) void {
             const self: Ptr = @ptrCast(@alignCast(ctx));
             self.trialRunFinished(allocator, io, trial);
         }
 
-        fn epochEvaluated(ctx: *anyopaque, trial: *Trial, epoch: *Generation) void {
+        fn epochEvaluated(ctx: *anyopaque, trial: *const Trial, epoch: *const Generation) void {
             const self: Ptr = @ptrCast(@alignCast(ctx));
             self.epochEvaluated(trial, epoch);
         }

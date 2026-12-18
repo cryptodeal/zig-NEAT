@@ -1,21 +1,26 @@
 const std = @import("std");
+const neat_log = @import("zigNEAT").log;
 
-const readFile = @import("zigNEAT").utils.readFile;
+const getReadableFile = @import("zigNEAT").utils.getReadableFile;
 
-/// The maximal allowed speed for maze agent
+/// The maximal speed and angular velocity of the maze agent, in either direction.
 pub const max_agent_speed: f64 = 3;
 
-/// The simple Point struct
+/// A point in the maze plane.
 pub const Point = struct {
+    /// The X coordinate.
     x: f64 = undefined,
+    /// The Y coordinate.
     y: f64 = undefined,
 
+    /// Allocates a new Point with undefined coordinates. The caller owns it.
     pub fn init(allocator: std.mem.Allocator) !*Point {
         const self = try allocator.create(Point);
         self.* = .{};
         return self;
     }
 
+    /// Allocates a new Point at (`x`, `y`). The caller owns it.
     pub fn initCoords(allocator: std.mem.Allocator, x: f64, y: f64) !*Point {
         const self = try Point.init(allocator);
         self.x = x;
@@ -23,29 +28,34 @@ pub const Point = struct {
         return self;
     }
 
-    pub fn clone(self: *Point, allocator: std.mem.Allocator) !*Point {
+    /// Returns a copy of this Point, owned by the caller.
+    pub fn clone(self: *const Point, allocator: std.mem.Allocator) !*Point {
         return Point.initCoords(allocator, self.x, self.y);
     }
 
-    pub fn read(allocator: std.mem.Allocator, data: []const u8) !*Point {
+    /// Parses a Point from `data`, its X and Y coordinates separated by a space. The caller owns it.
+    pub fn deserialize(allocator: std.mem.Allocator, data: []const u8) !*Point {
         var self = try Point.init(allocator);
+        errdefer self.deinit(allocator);
         var split = std.mem.splitScalar(u8, data, ' ');
         self.x = try std.fmt.parseFloat(f64, split.first());
         self.y = try std.fmt.parseFloat(f64, split.rest());
         return self;
     }
 
-    pub fn tmpCopy(self: *Point) Point {
+    /// Returns a copy of this Point by value.
+    pub fn tmpCopy(self: *const Point) Point {
         return Point{ .x = self.x, .y = self.y };
     }
 
-    pub fn deinit(self: *Point, allocator: std.mem.Allocator) void {
+    /// Frees the Point.
+    pub fn deinit(self: *const Point, allocator: std.mem.Allocator) void {
         allocator.destroy(self);
     }
 
     /// Used to determine angle in degrees of vector defined by (0,0)->this Point.
     // The angle is from 0 to 360 degrees counter-clockwise.
-    pub fn angle(self: *Point) f64 {
+    pub fn angle(self: *const Point) f64 {
         const ang = std.math.atan2(self.y, self.x) / @as(f64, std.math.pi) * 180;
         if (ang < 0) {
             // lower quadrants (3 and 4)
@@ -54,7 +64,7 @@ pub const Point = struct {
         return ang;
     }
 
-    /// rotates this point around another point with given angle in degrees
+    /// Rotates this Point by `ang` degrees counterclockwise around `point`.
     pub fn rotate(self: *Point, ang: f64, point: *Point) void {
         const rad = ang / 180 * @as(f64, std.math.pi);
         self.x -= point.x;
@@ -69,18 +79,22 @@ pub const Point = struct {
         self.y += point.y;
     }
 
-    /// finds the distance between this point and another point
-    pub fn distance(self: *Point, point: *Point) f64 {
+    /// Returns the Euclidean distance between this Point and `point`.
+    pub fn distance(self: *const Point, point: *const Point) f64 {
         const dx = point.x - self.x;
         const dy = point.y - self.y;
         return @sqrt(dx * dx + dy * dy);
     }
 };
 
+/// The line segment between two Points.
 pub const Line = struct {
+    /// The start of the line segment.
     a: *Point,
+    /// The end of the line segment.
     b: *Point,
 
+    /// Allocates a new Line from `a` to `b`, taking ownership of both Points. The caller owns it.
     pub fn init(allocator: std.mem.Allocator, a: *Point, b: *Point) !*Line {
         const self = try allocator.create(Line);
         self.* = .{
@@ -90,21 +104,26 @@ pub const Line = struct {
         return self;
     }
 
-    pub fn clone(self: *Line, allocator: std.mem.Allocator) !*Line {
+    /// Returns a deep copy of this Line, owned by the caller.
+    pub fn clone(self: *const Line, allocator: std.mem.Allocator) !*Line {
         return Line.init(allocator, try self.a.clone(allocator), try self.b.clone(allocator));
     }
 
-    pub fn read(allocator: std.mem.Allocator, data: []const u8) !*Line {
+    /// Parses a Line from `data`: the X and Y coordinates of its start, then those of its end, separated by spaces.
+    /// Returns `error.MalformedMazeFile` if a coordinate is missing. The caller owns it.
+    pub fn deserialize(allocator: std.mem.Allocator, data: []const u8) !*Line {
         var split = std.mem.splitScalar(u8, data, ' ');
         var a = try Point.init(allocator);
+        errdefer a.deinit(allocator);
         var b = try Point.init(allocator);
+        errdefer b.deinit(allocator);
         comptime var i: usize = 0;
         inline while (i < 4) : (i += 1) {
             switch (i) {
-                0 => a.x = try std.fmt.parseFloat(f64, split.next().?),
-                1 => a.y = try std.fmt.parseFloat(f64, split.next().?),
-                2 => b.x = try std.fmt.parseFloat(f64, split.next().?),
-                3 => b.y = try std.fmt.parseFloat(f64, split.next().?),
+                0 => a.x = try std.fmt.parseFloat(f64, split.next() orelse return error.MalformedMazeFile),
+                1 => a.y = try std.fmt.parseFloat(f64, split.next() orelse return error.MalformedMazeFile),
+                2 => b.x = try std.fmt.parseFloat(f64, split.next() orelse return error.MalformedMazeFile),
+                3 => b.y = try std.fmt.parseFloat(f64, split.next() orelse return error.MalformedMazeFile),
                 else => unreachable,
             }
         }
@@ -112,22 +131,24 @@ pub const Line = struct {
         return Line.init(allocator, a, b);
     }
 
-    pub fn deinit(self: *Line, allocator: std.mem.Allocator) void {
+    /// Frees the Line and its Points.
+    pub fn deinit(self: *const Line, allocator: std.mem.Allocator) void {
         self.a.deinit(allocator);
         self.b.deinit(allocator);
         allocator.destroy(self);
     }
 
-    /// finds the midpoint of this line
-    pub fn midpoint(self: *Line) Point {
+    /// Returns the midpoint of this Line.
+    pub fn midpoint(self: *const Line) Point {
         return Point{
             .x = (self.a.x + self.b.x) / 2,
             .y = (self.a.y + self.b.y) / 2,
         };
     }
 
-    /// calculates point of intersection between two line segments if it exists
-    pub fn intersection(self: *Line, line: *Line) ?Point {
+    /// Returns the point where this Line segment crosses `line`, or null if they are parallel or don't cross between
+    /// their ends.
+    pub fn intersection(self: *const Line, line: *const Line) ?Point {
         var pt: ?Point = null;
         const a = self.a;
         const b = self.b;
@@ -153,8 +174,9 @@ pub const Line = struct {
         return pt;
     }
 
-    /// find distance between Line segment and the Point
-    pub fn distance(self: *Line, p: *Point) f64 {
+    /// Returns the distance from `p` to the nearest point of this Line segment: the perpendicular distance when its
+    /// projection falls on the segment, else the distance to the nearer end. Returns 0 for a zero-length segment.
+    pub fn distance(self: *const Line, p: *const Point) f64 {
         const utop = (p.x - self.a.x) * (self.b.x - self.a.x) + (p.y - self.a.y) * (self.b.y - self.a.y);
         var ubot = self.a.distance(self.b);
         ubot *= ubot;
@@ -177,8 +199,8 @@ pub const Line = struct {
         return pt.distance(p);
     }
 
-    /// calculates the length of this line segment
-    pub fn length(self: *Line) f64 {
+    /// Returns the length of this Line segment.
+    pub fn length(self: *const Line) f64 {
         return self.a.distance(self.b);
     }
 };
@@ -187,40 +209,51 @@ const init_range_finder_angles = [_]f64{ -90, -45, 0, 45, 90, -180 };
 const init_radar_angles1 = [_]f64{ 315, 45, 135, 225 };
 const init_radar_angles2 = [_]f64{ 405, 135, 225, 315 };
 
-/// Agent represents the maze navigating Agent
+/// The agent navigating the maze, with its range finder and radar sensors.
 pub const Agent = struct {
-    /// the current position of the Agent
+    /// The current position of the Agent.
     location: *Point = undefined,
-    /// heading direction in degrees of the Agent
+    /// The Agent's heading, in degrees.
     heading: f64 = 0,
-    /// the speed of the Agent
+    /// The speed of the Agent.
     speed: f64 = 0,
-    /// the angular velocity of the Agent
+    /// The angular velocity of the Agent, in degrees per time step.
     angular_velocity: f64 = 0,
-    /// radius of the Agent's body
+    /// The radius of the Agent's body, used to detect collisions with the maze walls.
     radius: f64 = 8,
-    /// the maximal range of range finder sensors
+    /// The maximal range of the range finder sensors.
     range_finder_range: f64 = 100,
 
-    /// the angles of range finder sensors
+    /// The angles of the range finder sensors, in degrees relative to the Agent's heading.
     range_finder_angles: []f64,
-    /// the beginning angles for radar sensors
+    /// The start angle of each radar sensor's sector, in degrees relative to the Agent's heading.
     radar_angles1: []f64,
-    /// the ending angles for radar sensors
+    /// The end angle of each radar sensor's sector, in degrees relative to the Agent's heading.
     radar_angles2: []f64,
 
-    /// stores the radar outputs
+    /// The radar outputs: 1 for the sector that holds the maze exit, 0 for the others.
     radar: []f64,
-    /// stores range finder outputs
+    /// The range finder outputs: the distance to the nearest maze wall along each range finder's angle.
     range_finders: []f64,
 
+    /// Allocates a new Agent with the default range finder and radar angles. Its location is set by the caller, and the
+    /// caller owns it.
     pub fn init(allocator: std.mem.Allocator) !*Agent {
         const self = try allocator.create(Agent);
+        errdefer allocator.destroy(self);
+        const range_finder_angles = try allocator.alloc(f64, 6);
+        errdefer allocator.free(range_finder_angles);
+        const radar_angles1 = try allocator.alloc(f64, 4);
+        errdefer allocator.free(radar_angles1);
+        const radar_angles2 = try allocator.alloc(f64, 4);
+        errdefer allocator.free(radar_angles2);
+        const range_finders = try allocator.alloc(f64, 6);
+        errdefer allocator.free(range_finders);
         self.* = .{
-            .range_finder_angles = try allocator.alloc(f64, 6),
-            .radar_angles1 = try allocator.alloc(f64, 4),
-            .radar_angles2 = try allocator.alloc(f64, 4),
-            .range_finders = try allocator.alloc(f64, 6),
+            .range_finder_angles = range_finder_angles,
+            .radar_angles1 = radar_angles1,
+            .radar_angles2 = radar_angles2,
+            .range_finders = range_finders,
             .radar = try allocator.alloc(f64, 4),
         };
         @memcpy(self.range_finder_angles, &init_range_finder_angles);
@@ -229,7 +262,8 @@ pub const Agent = struct {
         return self;
     }
 
-    pub fn deinit(self: *Agent, allocator: std.mem.Allocator) void {
+    /// Frees the Agent, its location and its sensors.
+    pub fn deinit(self: *const Agent, allocator: std.mem.Allocator) void {
         self.location.deinit(allocator);
         allocator.free(self.range_finder_angles);
         allocator.free(self.radar_angles1);
@@ -239,7 +273,8 @@ pub const Agent = struct {
         allocator.destroy(self);
     }
 
-    pub fn clone(self: *Agent, allocator: std.mem.Allocator) !*Agent {
+    /// Returns a deep copy of this Agent, owned by the caller.
+    pub fn clone(self: *const Agent, allocator: std.mem.Allocator) !*Agent {
         const new_agent = try allocator.create(Agent);
         new_agent.* = .{
             .location = try self.location.clone(allocator),
@@ -263,30 +298,31 @@ pub const Agent = struct {
     }
 };
 
-// Struct defining the maze Environment
+/// The maze simulation: the agent, the maze walls and the exit.
 pub const Environment = struct {
-    /// the Agent navigating the maze Environment
+    /// The Agent navigating the maze.
     hero: *Agent,
-    /// the list of line segments the maze is comprised of
+    /// The line segments forming the maze walls.
     lines: []*Line = undefined,
-    /// the point marking the exit of the maze (the goal)
+    /// The maze exit (the goal).
     maze_exit: *Point = undefined,
 
-    /// flag indicating whether the exit was found
+    /// Whether the Agent has reached the exit.
     exit_found: bool = false,
 
-    /// the number of time steps to be executed during maze solving simulation
+    /// The number of time steps of a maze solving simulation.
     time_steps: usize = undefined,
-    /// the sample step size to determine when to collect subsequent samples during simulation
+    /// The number of time steps between the samples of the Agent's path collected during the simulation.
     sample_size: usize = undefined,
 
-    /// the range around maze exit point to test if agent coordinates is within to be considered as solved successfully (5.0 is good enough)
+    /// The distance from the exit within which the Agent is considered to have reached it (5.0 is good enough).
     exit_found_range: f64 = undefined,
 
-    /// Agent's initial distance from the exit
+    /// The Agent's initial distance from the exit.
     initial_distance: f64 = undefined,
 
-    pub fn clone(self: *Environment, allocator: std.mem.Allocator) !*Environment {
+    /// Returns a deep copy of this Environment, owned by the caller.
+    pub fn clone(self: *const Environment, allocator: std.mem.Allocator) !*Environment {
         const new_env = try allocator.create(Environment);
         new_env.* = .{
             .hero = try self.hero.clone(allocator),
@@ -306,48 +342,79 @@ pub const Environment = struct {
         return new_env;
     }
 
-    pub fn readFromFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !*Environment {
-        const buf = try readFile(allocator, io, path);
-        defer allocator.free(buf);
+    /// Reads a maze Environment from the file at `path` (see `read`).
+    pub fn readFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !*Environment {
+        var file = try getReadableFile(io, path);
+        defer file.close(io);
+        var buf: [4096]u8 = undefined;
+        var reader = file.reader(io, &buf);
+        return read(allocator, &reader.interface);
+    }
 
-        // init environment
-        var self = try allocator.create(Environment);
-        errdefer self.deinit(allocator);
-        self.* = .{
-            .hero = try Agent.init(allocator),
-        };
+    /// Reads a maze Environment from `reader`, a line at a time: the number of maze line segments, the agent's initial
+    /// location, its initial heading, the maze exit's location, then the line segments. Empty lines and `#` comments
+    /// are skipped. Returns `error.MalformedMazeFile` if a value is missing or the number of line segments doesn't
+    /// match.
+    pub fn read(allocator: std.mem.Allocator, reader: *std.Io.Reader) !*Environment {
+        var location: ?*Point = null;
+        errdefer if (location) |p| p.deinit(allocator);
+        var maze_exit: ?*Point = null;
+        errdefer if (maze_exit) |p| p.deinit(allocator);
         var lines: std.ArrayList(*Line) = .empty;
+        errdefer {
+            for (lines.items) |l| l.deinit(allocator);
+            lines.deinit(allocator);
+        }
+        var heading: f64 = 0;
 
-        // parse file
-        var new_line_iterator = std.mem.splitScalar(u8, buf, '\n');
         var idx: usize = 0;
         var num_lines: usize = 0;
-        while (new_line_iterator.next()) |raw_line| {
+        while (try reader.takeDelimiter('\n')) |raw_line| {
             const line = std.mem.trim(u8, raw_line, &std.ascii.whitespace);
             if (line.len == 0 or std.mem.startsWith(u8, line, "#")) continue; // skip empty lines and comments
             switch (idx) {
                 // read in how many line segments
                 0 => num_lines = try std.fmt.parseInt(usize, line, 10),
                 // read initial agent's location
-                1 => self.hero.location = try Point.read(allocator, line),
+                1 => location = try Point.deserialize(allocator, line),
                 // read initial heading
-                2 => self.hero.heading = try std.fmt.parseFloat(f64, line),
+                2 => heading = try std.fmt.parseFloat(f64, line),
                 // read the maze exit location
-                3 => self.maze_exit = try Point.read(allocator, line),
+                3 => maze_exit = try Point.deserialize(allocator, line),
                 // read maze line segments
                 else => {
-                    const maze_line = try Line.read(allocator, line);
-                    try lines.append(allocator, maze_line);
+                    const maze_line = try Line.deserialize(allocator, line);
+                    lines.append(allocator, maze_line) catch |err| {
+                        maze_line.deinit(allocator);
+                        return err;
+                    };
                 },
             }
             idx += 1;
         }
-        self.lines = try lines.toOwnedSlice(allocator);
-
-        if (num_lines != self.lines.len) {
-            std.log.debug("Expected: {d} maze lines, but was read only: {d}", .{ num_lines, self.lines.len });
+        if (location == null or maze_exit == null) {
+            neat_log.debug("the maze file has no agent location or maze exit", .{});
             return error.MalformedMazeFile;
         }
+        if (num_lines != lines.items.len) {
+            neat_log.debug("Expected: {d} maze lines, but was read only: {d}", .{ num_lines, lines.items.len });
+            return error.MalformedMazeFile;
+        }
+
+        // the Environment owns everything read only once it's created
+        const hero = try Agent.init(allocator);
+        hero.location = location.?;
+        hero.heading = heading;
+        const self = allocator.create(Environment) catch |err| {
+            location = null; // freed with the agent
+            hero.deinit(allocator);
+            return err;
+        };
+        location = null;
+        self.* = .{ .hero = hero, .maze_exit = maze_exit.?, .lines = &.{} };
+        maze_exit = null;
+        errdefer self.deinit(allocator);
+        self.lines = try lines.toOwnedSlice(allocator);
 
         // update sensors
         try self.updateRangeFinders();
@@ -359,7 +426,8 @@ pub const Environment = struct {
         return self;
     }
 
-    pub fn deinit(self: *Environment, allocator: std.mem.Allocator) void {
+    /// Frees the Environment, its Agent, its exit and its lines.
+    pub fn deinit(self: *const Environment, allocator: std.mem.Allocator) void {
         self.hero.deinit(allocator);
         self.maze_exit.deinit(allocator);
         for (self.lines) |line| {
@@ -369,8 +437,10 @@ pub const Environment = struct {
         allocator.destroy(self);
     }
 
-    /// create neural net inputs from maze agent sensors
-    pub fn getInputs(self: *Environment, allocator: std.mem.Allocator) ![]f64 {
+    /// Returns the neural network inputs from the Agent's sensors: a bias of 1, the range finder outputs scaled by the
+    /// range finder range, then the radar outputs. Returns `error.NanInInputs` if a sensor value is NaN. The caller
+    /// owns the result.
+    pub fn getInputs(self: *const Environment, allocator: std.mem.Allocator) ![]f64 {
         const rf_len = self.hero.range_finders.len;
         const inputs_size: usize = rf_len + self.hero.radar.len + 1;
         const inputs = try allocator.alloc(f64, inputs_size);
@@ -382,7 +452,7 @@ pub const Environment = struct {
         for (self.hero.range_finders, 0..) |v, i| {
             inputs[1 + i] = v / self.hero.range_finder_range;
             if (std.math.isNan(inputs[1 + i])) {
-                std.log.debug("NAN in inputs from range finders", .{});
+                neat_log.debug("NAN in inputs from range finders", .{});
                 return error.NanInInputs;
             }
         }
@@ -393,7 +463,7 @@ pub const Environment = struct {
         for (self.hero.radar, 0..) |v, j| {
             inputs[1 + rf_len + j] = v;
             if (std.math.isNan(inputs[1 + rf_len + j])) {
-                std.log.debug("NAN in inputs from radar", .{});
+                neat_log.debug("NAN in inputs from radar", .{});
                 return error.NanInInputs;
             }
         }
@@ -401,10 +471,11 @@ pub const Environment = struct {
         return inputs;
     }
 
-    /// transform neural net outputs into angular velocity and speed
-    pub fn applyOutputs(self: *Environment, o1: f64, o2: f64) !void {
+    /// Applies the network outputs `o1` and `o2` to the Agent's angular velocity and speed (each changed by the output
+    /// minus 0.5), keeping both within `max_agent_speed`. Returns `error.OutputIsNaN` if an output is NaN.
+    pub fn applyOutputs(self: *const Environment, o1: f64, o2: f64) !void {
         if (std.math.isNan(o1) or std.math.isNan(o2)) {
-            std.log.debug("OUTPUT is NAN\n", .{});
+            neat_log.debug("OUTPUT is NAN\n", .{});
             return error.OutputIsNaN;
         }
 
@@ -425,7 +496,9 @@ pub const Environment = struct {
         }
     }
 
-    /// performs one time step of the simulation
+    /// Performs one time step of the simulation: turns the Agent by its angular velocity, moves it by its speed unless
+    /// that would hit a wall, updates its sensors and checks whether it reached the exit. Does nothing once the exit is
+    /// found. Returns an error if any of the values computed is NaN.
     pub fn update(self: *Environment) !void {
         if (self.exit_found) return;
 
@@ -434,19 +507,19 @@ pub const Environment = struct {
         const vy = @sin(self.hero.heading / 180 * @as(f64, std.math.pi)) * self.hero.speed;
 
         if (std.math.isNan(vx)) {
-            std.log.debug("VX is NAN\n", .{});
+            neat_log.debug("VX is NAN\n", .{});
             return error.VxIsNaN;
         }
 
         if (std.math.isNan(vy)) {
-            std.log.debug("VY is NAN\n", .{});
+            neat_log.debug("VY is NAN\n", .{});
             return error.VyIsNaN;
         }
 
         // Update agent heading
         self.hero.heading += self.hero.angular_velocity;
         if (std.math.isNan(self.hero.angular_velocity)) {
-            std.log.debug("Agent's Angular Velocity is NAN\n", .{});
+            neat_log.debug("Agent's Angular Velocity is NAN\n", .{});
             return error.AngularVelocityIsNaN;
         }
 
@@ -473,19 +546,21 @@ pub const Environment = struct {
         self.exit_found = self.testExitFoundByAgent();
     }
 
-    /// tests whether agent location is within maze exit range
-    pub fn testExitFoundByAgent(self: *Environment) bool {
+    /// Returns true if the exit was already found or the Agent is within `exit_found_range` of it.
+    pub fn testExitFoundByAgent(self: *const Environment) bool {
         if (self.exit_found) return true;
         const dist = self.agentDistanceToExit();
         return dist < self.exit_found_range;
     }
 
-    /// used for fitness calculations based on distance of maze Agent to the target maze exit
-    pub fn agentDistanceToExit(self: *Environment) f64 {
+    /// Returns the distance from the Agent to the maze exit, used to compute the fitness.
+    pub fn agentDistanceToExit(self: *const Environment) f64 {
         return self.hero.location.distance(self.maze_exit);
     }
 
-    pub fn updateRangeFinders(self: *Environment) !void {
+    /// Updates the Agent's range finders with the distance to the nearest maze line along each of their angles, up to
+    /// the range finder's range.
+    pub fn updateRangeFinders(self: *const Environment) !void {
         // iterate through each sensor and find distance to maze lines with agent's range finder sensors
         for (self.hero.range_finder_angles, 0..) |angle, i| {
             // radians...
@@ -524,15 +599,16 @@ pub const Environment = struct {
             }
 
             if (std.math.isNan(min_range)) {
-                std.log.debug("RANGE is NAN\n", .{});
+                neat_log.debug("RANGE is NAN\n", .{});
                 return error.RangeIsNaN;
             }
             self.hero.range_finders[i] = min_range;
         }
     }
 
-    /// updates radar sensors
-    pub fn updateRadar(self: *Environment) void {
+    /// Updates the Agent's radar sensors: the sensor whose sector holds the direction to the exit, relative to the
+    /// Agent's heading, is set to 1 and the others to 0.
+    pub fn updateRadar(self: *const Environment) void {
         var target = self.maze_exit.tmpCopy();
 
         // rotate goal with respect to heading of agent to compensate agent's heading angle relative to zero heading angle
@@ -555,8 +631,8 @@ pub const Environment = struct {
         }
     }
 
-    /// tests whether provided new location hits anything in maze
-    pub fn testAgentCollision(self: *Environment, loc: *Point) bool {
+    /// Returns true if the Agent's body would hit a maze wall at `loc`.
+    pub fn testAgentCollision(self: *const Environment, loc: *const Point) bool {
         for (self.lines) |line| {
             if (line.distance(loc) < self.hero.radius) {
                 return true;
@@ -565,8 +641,8 @@ pub const Environment = struct {
         return false;
     }
 
-    /// used to format Environment for printing (or capture val as string)
-    pub fn format(self: Environment, writer: *std.Io.Writer) !void {
+    /// Writes the Agent's and exit's positions, the simulation settings and the maze walls, for printing.
+    pub fn format(self: Environment, writer: *const std.Io.Writer) !void {
         try writer.print("MAZE\nHero at: {d:.1}, {d:.1}\n", .{ self.hero.location.x, self.hero.location.y });
         try writer.print("Exit at: {d:.1}, {d:.1}\n", .{ self.maze_exit.x, self.maze_exit.y });
         try writer.print("Initial distance from exit: {d}, # of simulation steps: {d}, path sampling size: {d} \n", .{ self.initial_distance, self.time_steps, self.sample_size });
@@ -651,10 +727,10 @@ test "Point distance" {
     try std.testing.expectApproxEqAbs(@as(f64, expected), d, 0.00000001);
 }
 
-test "Point read from string" {
+test "Point.deserialize" {
     const allocator = std.testing.allocator;
     const str = "10 20";
-    var point = try Point.read(allocator, str);
+    var point = try Point.deserialize(allocator, str);
     defer point.deinit(allocator);
     try std.testing.expectEqual(@as(f64, 10), point.x);
     try std.testing.expectEqual(@as(f64, 20), point.y);
@@ -706,10 +782,10 @@ test "Line length" {
     try std.testing.expectEqual(@as(f64, 4), length);
 }
 
-test "Line read from string" {
+test "Line.deserialize" {
     const allocator = std.testing.allocator;
     const str = "10 20 30 40";
-    var line = try Line.read(allocator, str);
+    var line = try Line.deserialize(allocator, str);
     defer line.deinit(allocator);
 
     try std.testing.expectEqual(@as(f64, 10), line.a.x);
@@ -718,9 +794,9 @@ test "Line read from string" {
     try std.testing.expectEqual(@as(f64, 40), line.b.y);
 }
 
-test "Environment" {
+test "Environment.readFile reads the medium maze" {
     const allocator = std.testing.allocator;
-    var env = try Environment.readFromFile(allocator, std.testing.io, "data/medium_maze.txt");
+    var env = try Environment.readFile(allocator, std.testing.io, "data/medium_maze.txt");
     defer env.deinit(allocator);
 
     try std.testing.expectEqual(@as(f64, 30), env.hero.location.x);
@@ -760,7 +836,7 @@ test "Environment" {
 // not overwrite the last range finder as goNEAT_NS `GetInputs` does.
 test "Environment getInputs layout" {
     const allocator = std.testing.allocator;
-    var env = try Environment.readFromFile(allocator, std.testing.io, "data/medium_maze.txt");
+    var env = try Environment.readFile(allocator, std.testing.io, "data/medium_maze.txt");
     defer env.deinit(allocator);
 
     env.hero.range_finder_range = 100;
@@ -773,4 +849,32 @@ test "Environment getInputs layout" {
     const expected = [_]f64{ 1, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 2, 4, 6, 8 };
     try std.testing.expectEqual(expected.len, inputs.len);
     for (expected, inputs) |e, a| try std.testing.expectApproxEqAbs(e, a, 1e-12);
+}
+
+fn readEnvironment(allocator: std.mem.Allocator, text: []const u8) !void {
+    var reader: std.Io.Reader = .fixed(text);
+    const env = try Environment.read(allocator, &reader);
+    env.deinit(allocator);
+}
+
+test "Environment.read frees everything on a malformed or truncated maze" {
+    const allocator = std.testing.allocator;
+    const maze = "# comment\n2\n30 22\n0\n270 100\n5 5 295 5\n295 5 295 135\n";
+    try readEnvironment(allocator, maze);
+    // a truncated value may still parse, so only a maze cut at a line end must be an error; none may leak
+    for (0..maze.len) |len| {
+        const result = readEnvironment(allocator, maze[0..len]);
+        if (len < maze.len - 1 and maze[len - @intFromBool(len > 0)] == '\n') {
+            std.testing.expect(std.meta.isError(result)) catch |err| {
+                std.debug.print("prefix: {s}\n", .{maze[0..len]});
+                return err;
+            };
+        } else result catch {};
+    }
+    try std.testing.expectError(error.MalformedMazeFile, readEnvironment(allocator, "1\n30 22\n0\n270 100\n5 5 295\n"));
+    try std.testing.expectError(error.MalformedMazeFile, readEnvironment(allocator, "3\n30 22\n0\n270 100\n5 5 295 5\n"));
+}
+
+test "Environment.read frees everything when an allocation fails" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, readEnvironment, .{"2\n30 22\n0\n270 100\n5 5 295 5\n295 5 295 135\n"});
 }

@@ -1,26 +1,27 @@
 const std = @import("std");
+const neat_log = @import("../log.zig");
 
 /// Returns the smallest value in the slice.
-pub fn min(comptime T: type, x: []T) T {
+pub fn min(comptime T: type, x: []const T) T {
     if (x.len == 0) return std.math.nan(T);
     return std.mem.min(T, x);
 }
 
 /// Returns the greatest value in the slice.
-pub fn max(comptime T: type, x: []T) T {
+pub fn max(comptime T: type, x: []const T) T {
     if (x.len == 0) return std.math.nan(T);
     return std.mem.max(T, x);
 }
 
 /// Returns the total of the values in the slice.
-pub fn sum(comptime T: type, x: []T) T {
+pub fn sum(comptime T: type, x: []const T) T {
     var res: T = 0;
     for (x) |v| res += v;
     return res;
 }
 
 /// Returns the average of the values in the slice.
-pub fn mean(comptime T: type, x: []T) T {
+pub fn mean(comptime T: type, x: []const T) T {
     if (x.len == 0) return std.math.nan(T);
     var total: T = 0;
     for (x) |v| total += v;
@@ -28,7 +29,7 @@ pub fn mean(comptime T: type, x: []T) T {
     return total / @as(T, @floatFromInt(x.len));
 }
 
-fn hasNan(comptime T: type, x: []T) bool {
+fn hasNan(comptime T: type, x: []const T) bool {
     var contains_nan = false;
     for (x) |v| if (std.math.isNan(v)) {
         contains_nan = true;
@@ -38,8 +39,7 @@ fn hasNan(comptime T: type, x: []T) bool {
 }
 
 /// Returns the sample mean and unbiased variance of the values in the slice.
-pub fn meanVariance(comptime T: type, x: []T) [2]T {
-    // TODO (@cryptodeal): avoid allocating here (shouldn't be necessary)
+pub fn meanVariance(comptime T: type, x: []const T) [2]T {
     var res: [2]T = undefined;
     if (x.len == 0) {
         @memset(&res, std.math.nan(T));
@@ -59,31 +59,31 @@ pub fn meanVariance(comptime T: type, x: []T) [2]T {
 }
 
 /// Returns the middle value in the slice (50% quantile).
-pub fn median(comptime T: type, x: []T) !T {
+pub fn median(comptime T: type, x: []const T) !T {
     if (x.len == 0) return std.math.nan(T);
     return quantile(T, 0.5, .empirical, x, null);
 }
 
-/// Q25 is the 25% quantile
-pub fn q25(comptime T: type, x: []T) !T {
+/// Returns the 25% quantile of the values in the slice, or NaN if it is empty.
+pub fn q25(comptime T: type, x: []const T) !T {
     if (x.len == 0) return std.math.nan(T);
     return quantile(T, 0.25, .empirical, x, null);
 }
 
-/// Q75 is the 75% quantile
-pub fn q75(comptime T: type, x: []T) !T {
+/// Returns the 75% quantile of the values in the slice, or NaN if it is empty.
+pub fn q75(comptime T: type, x: []const T) !T {
     if (x.len == 0) return std.math.nan(T);
     return quantile(T, 0.75, .empirical, x, null);
 }
 
 /// Returns the variance of the values in the slice.
-pub fn variance(comptime T: type, x: []T) T {
+pub fn variance(comptime T: type, x: []const T) T {
     if (x.len == 0) return std.math.nan(T);
     return meanVariance(T, x)[1];
 }
 
 /// Returns the standard deviation of the values in the slice.
-pub fn stdDev(comptime T: type, x: []T) T {
+pub fn stdDev(comptime T: type, x: []const T) T {
     if (x.len == 0) return std.math.nan(T);
     const res = meanVariance(T, x);
     return @sqrt(res[1]);
@@ -91,7 +91,7 @@ pub fn stdDev(comptime T: type, x: []T) T {
 
 // util functions used internally
 
-fn isSorted(comptime T: type, x: []T) bool {
+fn isSorted(comptime T: type, x: []const T) bool {
     const n = x.len;
     var i = n - 1;
     while (i > 0) : (i -= 1) {
@@ -100,27 +100,27 @@ fn isSorted(comptime T: type, x: []T) bool {
     return true;
 }
 
-// List of supported CumulantKind values for the Quantile function.
-// Constant values should match the R nomenclature. See
-// https://en.wikipedia.org/wiki/Quantile#Estimating_the_quantiles_of_a_population
+/// List of supported CumulantKind values for the quantile function.
+/// Constant values should match the R nomenclature. See
+/// https://en.wikipedia.org/wiki/Quantile#Estimating_the_quantiles_of_a_population
 pub const CumulantKind = enum(u8) {
-    // Empirical treats the distribution as the actual empirical distribution.
+    /// Treats the distribution as the actual empirical distribution.
     empirical,
-    // LinInterp linearly interpolates the empirical distribution between sample values, with a flat extrapolation.
+    /// Linearly interpolates the empirical distribution between sample values, with a flat extrapolation.
     lin_interp,
 };
 
-fn quantile(comptime T: type, p: T, c: CumulantKind, x: []T, weights: ?[]T) !T {
+fn quantile(comptime T: type, p: T, c: CumulantKind, x: []const T, weights: ?[]const T) !T {
     if (!(p >= 0 and p <= 1)) {
-        std.log.debug("percentile out of bounds", .{});
+        neat_log.debug("percentile out of bounds", .{});
         return error.PercentileOutOfBounds;
     }
     if (weights != null and x.len != weights.?.len) {
-        std.log.debug("slice length mismatch", .{});
+        neat_log.debug("slice length mismatch", .{});
         return error.SliceLengthMismatch;
     }
     if (x.len == 0) {
-        std.log.debug("zero length slice", .{});
+        neat_log.debug("zero length slice", .{});
         return error.ZeroLengthSlice;
     }
     if (hasNan(T, x)) {
@@ -128,7 +128,7 @@ fn quantile(comptime T: type, p: T, c: CumulantKind, x: []T, weights: ?[]T) !T {
         return std.math.nan(T);
     }
     if (!isSorted(T, x)) {
-        std.log.debug("x data are not sorted", .{});
+        neat_log.debug("x data are not sorted", .{});
         return error.DataNotSorted;
     }
     var sum_weights: T = undefined;
@@ -143,7 +143,7 @@ fn quantile(comptime T: type, p: T, c: CumulantKind, x: []T, weights: ?[]T) !T {
     };
 }
 
-fn empiricalQuantile(comptime T: type, p: T, x: []T, weights: ?[]T, sum_weights: T) T {
+fn empiricalQuantile(comptime T: type, p: T, x: []const T, weights: ?[]const T, sum_weights: T) T {
     var cumsum: T = undefined;
     const fidx = p * sum_weights;
     for (0..x.len) |i| {
@@ -157,7 +157,7 @@ fn empiricalQuantile(comptime T: type, p: T, x: []T, weights: ?[]T, sum_weights:
     unreachable;
 }
 
-fn linInterpQuantile(comptime T: type, p: T, x: []T, weights: ?[]T, sum_weights: T) T {
+fn linInterpQuantile(comptime T: type, p: T, x: []const T, weights: ?[]const T, sum_weights: T) T {
     var cumsum: T = undefined;
     const fidx = p * sum_weights;
     for (0..x.len) |i| {

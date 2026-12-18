@@ -134,7 +134,7 @@ const GraphBench = struct {
     kind: GraphKind,
     graph: Graph = undefined,
     ids: []i64 = &.{},
-    /// pairs used for between/allBetween
+    /// The source and target pairs used by the `between` and `allBetween` benchmarks.
     pairs: [][2]i64 = &.{},
 
     fn setup(self: *GraphBench, allocator: std.mem.Allocator) !void {
@@ -226,7 +226,7 @@ fn hashAllShortest(ctx: *Ctx, b: *GraphBench, paths: anytype, rand: std.Random) 
     if (ctx.hasher == null) return;
     for (b.ids) |src| for (b.ids) |dst| ctx.hash(paths.weight(src, dst));
     for (b.pairs) |p| {
-        // `between` panics for unreachable pairs, as gonum's would index out of range
+        // unreachable pairs are skipped
         if (std.math.isInf(paths.weight(p[0], p[1])) and p[0] != p[1]) continue;
         var bt = try paths.between(ctx.gpa(), rand, p[0], p[1]);
         defer bt.deinit(ctx.gpa());
@@ -284,14 +284,14 @@ fn benchAllBetween(ctx: *Ctx, b: *AllBetweenBench) !void {
 // Network benchmarks
 
 const NetBench = struct {
-    /// genome file to build the network from, or null for the modular test network
+    /// The genome file to build the network from, or null for the modular test network.
     path: ?[]const u8,
     genome: ?*Genome = null,
     net: *Network = undefined,
 
     fn setup(self: *NetBench, allocator: std.mem.Allocator, io: std.Io) !void {
         if (self.path) |p| {
-            self.genome = try Genome.readFromFile(allocator, io, p);
+            self.genome = try Genome.neat.readFile(allocator, io, p);
             self.net = try self.genome.?.genesis(allocator, 0);
         } else {
             self.net = try buildModularNetwork(allocator);
@@ -423,6 +423,7 @@ fn run(ctx: *Ctx, out: *std.Io.Writer, name: []const u8, state: anytype, comptim
     try out.flush();
 }
 
+/// Runs the graph and Network benchmarks and prints a table of their time, allocations and digests.
 pub fn main(init: std.process.Init) !void {
     var counting: CountingAllocator = .{ .child = std.heap.smp_allocator };
     var ctx: Ctx = .{ .io = init.io, .counting = &counting };

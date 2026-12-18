@@ -1,4 +1,5 @@
 const std = @import("std");
+const neat_log = @import("../log.zig");
 
 const NodeActivationType = @import("../math/activations.zig").NodeActivationType;
 // exports
@@ -21,6 +22,8 @@ pub const FastControlNode = @import("fast_network.zig").FastControlNode;
 pub const printAllActivationDepthPaths = @import("utils.zig").printAllActivationDepthPaths;
 /// Prints the given graph paths, one per line.
 pub const printPath = @import("utils.zig").printPath;
+/// The formats a Network graph can be written in: Cytoscape JSON and GraphViz DOT.
+pub const formats = @import("formats/root.zig");
 
 /// NodeType defines the type of NNode to create.
 pub const NodeType = enum(u8) {
@@ -46,7 +49,7 @@ pub const NodeNeuronType = enum(u8) {
     input,
     /// The node is in output layer.
     output,
-    /// The node is bias
+    /// The node is a bias node.
     bias,
 };
 
@@ -63,21 +66,10 @@ pub fn neuronTypeName(neuron_type: NodeNeuronType) []const u8 {
 /// Returns neuron node type from its name. Returns error.UnknownNeuronTypeName
 /// for an unknown name.
 pub fn neuronTypeByName(name: []const u8) error{UnknownNeuronTypeName}!NodeNeuronType {
-    if (std.mem.eql(u8, name, "HIDN")) {
-        return .hidden;
-    }
-
-    if (std.mem.eql(u8, name, "INPT")) {
-        return .input;
-    }
-
-    if (std.mem.eql(u8, name, "OUTP")) {
-        return .output;
-    }
-
-    if (std.mem.eql(u8, name, "BIAS")) {
-        return .bias;
-    }
+    if (std.mem.eql(u8, name, "HIDN")) return .hidden;
+    if (std.mem.eql(u8, name, "INPT")) return .input;
+    if (std.mem.eql(u8, name, "OUTP")) return .output;
+    if (std.mem.eql(u8, name, "BIAS")) return .bias;
     return error.UnknownNeuronTypeName;
 }
 
@@ -92,9 +84,12 @@ pub fn activateNode(node: *NNode) !void {
 /// execution the activation values of all input nodes will be processed by
 /// corresponding activation function and corresponding activation values of output
 /// nodes will be set. Will panic if unsupported activation type requested.
-pub fn activateModule(allocator: std.mem.Allocator, module: *NNode) !void {
-    var inputs = try allocator.alloc(f64, module.incoming.items.len);
-    defer allocator.free(inputs);
+pub fn activateModule(allocator: std.mem.Allocator, module: *const NNode) !void {
+    // modules have few inputs, so they are gathered on the stack unless there are more than fit
+    var stack_inputs: [32]f64 = undefined;
+    const n_inputs = module.incoming.items.len;
+    const inputs = if (n_inputs <= stack_inputs.len) stack_inputs[0..n_inputs] else try allocator.alloc(f64, n_inputs);
+    defer if (n_inputs > stack_inputs.len) allocator.free(inputs);
 
     for (module.incoming.items, 0..) |v, i| {
         inputs[i] = v.in_node.?.getActiveOut();
@@ -102,7 +97,7 @@ pub fn activateModule(allocator: std.mem.Allocator, module: *NNode) !void {
 
     const outputs = try NodeActivationType.activateModuleByType(inputs, if (module.has_params) module.params else null, module.activation_type);
     if (outputs.len != module.outgoing.items.len) {
-        std.log.debug("number of output parameters {d} returned by module activator doesn't match the number of output neurons of the module {d}", .{ outputs.len, module.outgoing.items.len });
+        neat_log.debug("number of output parameters {d} returned by module activator doesn't match the number of output neurons of the module {d}", .{ outputs.len, module.outgoing.items.len });
         return error.ModuleOutputLenMismatch;
     }
 
@@ -182,4 +177,5 @@ test {
     _ = @import("network.zig");
     _ = @import("nnode.zig");
     _ = @import("utils.zig");
+    _ = @import("formats/root.zig");
 }

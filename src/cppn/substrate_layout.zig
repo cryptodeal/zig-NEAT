@@ -1,23 +1,31 @@
 const std = @import("std");
+const neat_log = @import("../log.zig");
 
 const NodeNeuronType = @import("../network/root.zig").NodeNeuronType;
-const PointFHash = @import("quad_tree.zig").PointFHash;
 const PointF = @import("quad_tree.zig").PointF;
 
 /// The standard SubstrateLayout interface.
 pub const SubstrateLayout = struct {
     const Self = @This();
-    // The type erased pointer to the GenerationEvaluator implementation
+    /// The type erased pointer to the layout implementation.
     ptr: *anyopaque,
+    /// The layout implementation's functions.
     vtable: *const VTable,
 
+    /// The functions a layout implements; see the methods of `SubstrateLayout` that call them.
     pub const VTable = struct {
-        nodePosition: *const fn (*anyopaque, std.mem.Allocator, usize, NodeNeuronType) anyerror!*PointF,
+        /// Returns the coordinates of the neuron with the given index and type.
+        nodePosition: *const fn (*anyopaque, allocator: std.mem.Allocator, index: usize, n_type: NodeNeuronType) anyerror!*PointF,
+        /// Returns the number of bias neurons.
         bias_count: *const fn (*anyopaque) usize,
+        /// Returns the number of input neurons.
         inputCount: *const fn (*anyopaque) usize,
+        /// Returns the number of hidden neurons.
         hiddenCount: *const fn (*anyopaque) usize,
+        /// Returns the number of output neurons.
         outputCount: *const fn (*anyopaque) usize,
-        deinit: *const fn (*anyopaque, std.mem.Allocator) void,
+        /// Frees the layout and all associated memory.
+        deinit: *const fn (*anyopaque, allocator: std.mem.Allocator) void,
     };
 
     /// Returns coordinates of the neuron with specified index [0; count) and type.
@@ -45,7 +53,7 @@ pub const SubstrateLayout = struct {
         return self.vtable.outputCount(self.ptr);
     }
 
-    /// Frees all associated memory from the underlying implementation.
+    /// Frees the layout implementation (calls its `deinit`).
     pub fn deinit(self: Self, allocator: std.mem.Allocator) void {
         return self.vtable.deinit(self.ptr, allocator);
     }
@@ -141,13 +149,13 @@ pub const GridSubstrateLayout = struct {
         return self;
     }
 
-    /// Frees all associated memory.
-    pub fn deinit(self: *GridSubstrateLayout, allocator: std.mem.Allocator) void {
+    /// Frees the GridSubstrateLayout.
+    pub fn deinit(self: *const GridSubstrateLayout, allocator: std.mem.Allocator) void {
         allocator.destroy(self);
     }
 
     /// Returns coordinates of the neuron with specified index [0; count) and type.
-    pub fn nodePosition(self: *GridSubstrateLayout, allocator: std.mem.Allocator, index: usize, n_type: NodeNeuronType) !*PointF {
+    pub fn nodePosition(self: *const GridSubstrateLayout, allocator: std.mem.Allocator, index: usize, n_type: NodeNeuronType) !*PointF {
         var point = try PointF.init(allocator, 0, 0);
         errdefer point.deinit(allocator);
         var delta: f64 = undefined;
@@ -157,7 +165,7 @@ pub const GridSubstrateLayout = struct {
                 if (index < self.num_bias) {
                     return point; // BIAS always located at (0, 0)
                 } else {
-                    std.log.debug("the BIAS index is out of range\n", .{});
+                    neat_log.debug("the BIAS index is out of range\n", .{});
                     return error.BiasIndexOutOfRange;
                 }
             },
@@ -178,7 +186,7 @@ pub const GridSubstrateLayout = struct {
         }
 
         if (index >= count) {
-            std.log.debug("neuron index is out of range\n", .{});
+            neat_log.debug("neuron index is out of range\n", .{});
             return error.NeuronIndexOutOfRange;
         }
         // calculate X position
@@ -188,29 +196,29 @@ pub const GridSubstrateLayout = struct {
     }
 
     /// Return number of BIAS neurons in the layout.
-    pub fn bias_count(self: *GridSubstrateLayout) usize {
+    pub fn bias_count(self: *const GridSubstrateLayout) usize {
         return self.num_bias;
     }
 
     /// Return number of INPUT neurons in the layout.
-    pub fn inputCount(self: *GridSubstrateLayout) usize {
+    pub fn inputCount(self: *const GridSubstrateLayout) usize {
         return self.num_input;
     }
 
     /// Return number of HIDDEN neurons in the layout.
-    pub fn hiddenCount(self: *GridSubstrateLayout) usize {
+    pub fn hiddenCount(self: *const GridSubstrateLayout) usize {
         return self.num_hidden;
     }
 
     /// Return number of OUTPUT neurons in the layout.
-    pub fn outputCount(self: *GridSubstrateLayout) usize {
+    pub fn outputCount(self: *const GridSubstrateLayout) usize {
         return self.num_output;
     }
 };
 
 // test utils/unit tests
 
-fn checkNeuronLayoutPositions(allocator: std.mem.Allocator, positions: []f64, n_type: NodeNeuronType, layout: SubstrateLayout) !void {
+fn checkNeuronLayoutPositions(allocator: std.mem.Allocator, positions: []const f64, n_type: NodeNeuronType, layout: SubstrateLayout) !void {
     const count = positions.len / 2;
     var i: usize = 0;
     while (i < count) : (i += 1) {
@@ -232,22 +240,18 @@ test "SubstrateLayout node position" {
     defer layout.deinit(allocator);
 
     // check BIAS
-    var d1 = [_]f64{ 0, 0 };
-    try checkNeuronLayoutPositions(allocator, &d1, .bias, layout);
+    try checkNeuronLayoutPositions(allocator, &.{ 0, 0 }, .bias, layout);
     try std.testing.expectError(error.BiasIndexOutOfRange, layout.nodePosition(allocator, 1, .bias));
 
     // check INPUT
-    var d2 = [_]f64{ -0.75, -1, -0.25, -1, 0.25, -1, 0.75, -1 };
-    try checkNeuronLayoutPositions(allocator, &d2, .input, layout);
+    try checkNeuronLayoutPositions(allocator, &.{ -0.75, -1, -0.25, -1, 0.25, -1, 0.75, -1 }, .input, layout);
     try std.testing.expectError(error.NeuronIndexOutOfRange, layout.nodePosition(allocator, input_count, .input));
 
     // check HIDDEN
-    var d3 = [_]f64{ -0.5, 0, 0.5, 0 };
-    try checkNeuronLayoutPositions(allocator, &d3, .hidden, layout);
+    try checkNeuronLayoutPositions(allocator, &.{ -0.5, 0, 0.5, 0 }, .hidden, layout);
     try std.testing.expectError(error.NeuronIndexOutOfRange, layout.nodePosition(allocator, hidden_count, .hidden));
 
     // check OUTPUT
-    var d4 = [_]f64{ -0.5, 1, 0.5, 1 };
-    try checkNeuronLayoutPositions(allocator, &d4, .output, layout);
+    try checkNeuronLayoutPositions(allocator, &.{ -0.5, 1, 0.5, 1 }, .output, layout);
     try std.testing.expectError(error.NeuronIndexOutOfRange, layout.nodePosition(allocator, output_count, .output));
 }

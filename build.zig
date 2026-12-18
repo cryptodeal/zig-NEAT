@@ -1,5 +1,6 @@
 const std = @import("std");
 
+/// Builds the zigNEAT module, its tests, the benchmarks and the API documentation.
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -38,7 +39,7 @@ pub fn build(b: *std.Build) void {
     const bench_step = b.step("bench", "Run the graph and Network benchmarks (ReleaseFast)");
     bench_step.dependOn(&run_bench.step);
 
-    const docs = b.step("docs", "Generate the zigNEAT API documentation in zig-out/docs/api");
+    const docs = b.step("docs", "Generate the zigNEAT API documentation in zig-out/web/docs");
     const docs_object = b.addObject(.{ .name = "zigNEAT", .root_module = mod });
     const install_docs = b.addInstallDirectory(.{
         .source_dir = docs_object.getEmittedDocs(),

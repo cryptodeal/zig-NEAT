@@ -111,61 +111,73 @@
       "id": 1,
       "trait_id": null,
       "neuron_type": "bias",
-      "activation": "null"
+      "activation": "linear"
     },
     {
       "id": 2,
       "trait_id": null,
       "neuron_type": "input",
-      "activation": "null"
+      "activation": "linear"
     },
     {
       "id": 3,
       "trait_id": null,
       "neuron_type": "input",
-      "activation": "null"
+      "activation": "linear"
     },
     {
       "id": 4,
       "trait_id": null,
       "neuron_type": "input",
-      "activation": "null"
+      "activation": "linear"
     },
     {
       "id": 5,
       "trait_id": null,
       "neuron_type": "input",
-      "activation": "null"
+      "activation": "linear"
     },
     {
       "id": 6,
       "trait_id": null,
-      "neuron_type": "output",
-      "activation": "tanh"
+      "neuron_type": "input",
+      "activation": "linear"
     },
     {
       "id": 7,
       "trait_id": null,
-      "neuron_type": "output",
-      "activation": "step"
+      "neuron_type": "input",
+      "activation": "linear"
     },
     {
       "id": 8,
       "trait_id": null,
-      "neuron_type": "hidden",
-      "activation": "gaussian_bipolar"
+      "neuron_type": "output",
+      "activation": "sigmoid_bipolar"
     },
     {
       "id": 9,
       "trait_id": null,
       "neuron_type": "hidden",
-      "activation": "gaussian_bipolar"
+      "activation": "gaussian"
+    },
+    {
+      "id": 10,
+      "trait_id": null,
+      "neuron_type": "hidden",
+      "activation": "gaussian"
+    },
+    {
+      "id": 11,
+      "trait_id": null,
+      "neuron_type": "output",
+      "activation": "step"
     }
   ],
   "genes": [
     {
       "src_id": 1,
-      "tgt_id": 9,
+      "tgt_id": 10,
       "weight": 0.5,
       "trait_id": 1,
       "innov_num": 1,
@@ -174,41 +186,21 @@
       "enabled": true
     },
     {
-      "src_id": 1,
-      "tgt_id": 7,
-      "weight": 0.5,
-      "trait_id": 6,
-      "innov_num": 2,
-      "mut_num": 0,
-      "recurrent": false,
-      "enabled": true
-    },
-    {
       "src_id": 2,
-      "tgt_id": 8,
-      "weight": 0.5,
+      "tgt_id": 9,
+      "weight": 1.0,
       "trait_id": 2,
-      "innov_num": 6,
+      "innov_num": 3,
       "mut_num": 0,
       "recurrent": false,
       "enabled": true
     },
     {
       "src_id": 3,
-      "tgt_id": 9,
+      "tgt_id": 10,
       "weight": 0.5,
       "trait_id": 3,
-      "innov_num": 7,
-      "mut_num": 0,
-      "recurrent": false,
-      "enabled": true
-    },
-    {
-      "src_id": 4,
-      "tgt_id": 8,
-      "weight": 0.5,
-      "trait_id": 4,
-      "innov_num": 8,
+      "innov_num": 4,
       "mut_num": 0,
       "recurrent": false,
       "enabled": true
@@ -216,29 +208,59 @@
     {
       "src_id": 5,
       "tgt_id": 9,
-      "weight": 0.5,
+      "weight": -1.0,
       "trait_id": 5,
-      "innov_num": 9,
+      "innov_num": 6,
       "mut_num": 0,
       "recurrent": false,
       "enabled": true
     },
     {
-      "src_id": 8,
-      "tgt_id": 7,
-      "weight": 0.5,
+      "src_id": 6,
+      "tgt_id": 10,
+      "weight": -0.5,
       "trait_id": 7,
-      "innov_num": 4,
+      "innov_num": 7,
       "mut_num": 0,
       "recurrent": false,
       "enabled": true
     },
     {
       "src_id": 9,
-      "tgt_id": 6,
+      "tgt_id": 11,
+      "weight": 1.0,
+      "trait_id": 8,
+      "innov_num": 9,
+      "mut_num": 0,
+      "recurrent": false,
+      "enabled": true
+    },
+    {
+      "src_id": 10,
+      "tgt_id": 8,
       "weight": 0.5,
       "trait_id": 8,
-      "innov_num": 5,
+      "innov_num": 10,
+      "mut_num": 0,
+      "recurrent": false,
+      "enabled": true
+    },
+    {
+      "src_id": 1,
+      "tgt_id": 11,
+      "weight": -3.0,
+      "trait_id": 8,
+      "innov_num": 11,
+      "mut_num": 0,
+      "recurrent": false,
+      "enabled": true
+    },
+    {
+      "src_id": 9,
+      "tgt_id": 8,
+      "weight": 0.5,
+      "trait_id": 8,
+      "innov_num": 12,
       "mut_num": 0,
       "recurrent": false,
       "enabled": true

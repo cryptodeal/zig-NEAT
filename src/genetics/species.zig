@@ -1,4 +1,5 @@
 const std = @import("std");
+const neat_log = @import("../log.zig");
 const NodeActivationType = @import("../math/activations.zig").NodeActivationType;
 
 const buildTestGenome = @import("genome.zig").buildTestGenome;
@@ -10,13 +11,18 @@ const Population = @import("population.zig").Population;
 const MutatorType = @import("root.zig").MutatorType;
 const fitnessComparison = @import("organism.zig").fitnessComparison;
 
-// TODO (@cryptodeal): Re-enable logger once properly implemented.
+fn fitnessDescending(_: void, a: *const Organism, b: *const Organism) bool {
+    return fitnessComparison({}, b, a);
+}
+
 // const logger = @constCast(opt.logger);
 
 /// Data structure holding the maximal and average
 /// fitness of a Species.
 pub const MaxAvgFitness = struct {
+    /// The maximal fitness.
     max: f64 = 0,
+    /// The average fitness.
     avg: f64 = 0,
 };
 
@@ -24,7 +30,9 @@ pub const MaxAvgFitness = struct {
 /// and skim value, which are used when calculating the
 /// number of expected offspring per each Species.
 pub const OffspringCount = struct {
+    /// The number of offspring expected.
     expected: i64 = 0,
+    /// The fractional part of the expected offspring, carried over to the next Species.
     skim: f64 = 0,
 };
 
@@ -37,9 +45,9 @@ pub const Species = struct {
     /// The age of the Species.
     age: i64 = 1,
     /// The maximal fitness of the Species (all-time).
-    max_fitness_ever: f64 = undefined,
+    max_fitness_ever: f64 = 0,
     /// The count of expected offspring for the Species.
-    expected_offspring: i64 = undefined,
+    expected_offspring: i64 = 0,
 
     /// Indicates whether the Species is novel.
     is_novel: bool = false,
@@ -49,12 +57,12 @@ pub const Species = struct {
     organisms: std.ArrayList(*Organism),
     /// Denotes the age of the Species when it's best fitness last improved.
     /// If this is too long ago, the Species will go extinct.
-    age_of_last_improvement: i64 = undefined,
+    age_of_last_improvement: i64 = 0,
 
     /// Flag used for search optimization.
     is_checked: bool = false,
 
-    /// Initializes a new Species.
+    /// Allocates a new Species with the given id and no Organisms. The caller owns it.
     pub fn init(allocator: std.mem.Allocator, id: i64) !*Species {
         const self = try allocator.create(Species);
         self.* = .{
@@ -64,14 +72,14 @@ pub const Species = struct {
         return self;
     }
 
-    /// Initializes a new Species and flags as being novel.
+    /// Allocates a new Species like `init`, flagged as novel if `novel` is true. The caller owns it.
     pub fn initNovel(allocator: std.mem.Allocator, id: i64, novel: bool) !*Species {
         var self = try Species.init(allocator, id);
         self.is_novel = novel;
         return self;
     }
 
-    /// Frees all associated memory.
+    /// Frees the Species' Organisms and the Species itself.
     pub fn deinit(self: *Species, allocator: std.mem.Allocator) void {
         for (self.organisms.items) |o| o.deinit(allocator);
         self.organisms.deinit(allocator);
@@ -85,26 +93,13 @@ pub const Species = struct {
 
     /// Removes an Organism from the list of Organisms that comprise this Species.
     pub fn removeOrganism(self: *Species, allocator: std.mem.Allocator, org: *Organism) !void {
-        var old_orgs = self.organisms;
-        var orgs: std.ArrayList(*Organism) = .empty;
-        errdefer orgs.deinit(allocator);
-
-        for (old_orgs.items) |o| {
-            if (!std.meta.eql(o, org)) {
-                try orgs.append(allocator, o);
-            } else {
-                o.deinit(allocator);
-            }
-        }
-
-        if (orgs.items.len != old_orgs.items.len - 1) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.info("attempt to remove nonexistent Organism from Species with #of organisms: {d}\n", .{old_orgs.items.len}, @src());
+        // removed in place, keeping the order of the rest
+        const idx = std.mem.indexOfScalar(*Organism, self.organisms.items, org) orelse {
+            neat_log.debug("attempt to remove nonexistent Organism from Species with #of organisms: {d}\n", .{self.organisms.items.len});
             return error.FailedToRemoveOrganism;
-        } else {
-            old_orgs.deinit(allocator);
-            self.organisms = orgs;
-        }
+        };
+        _ = self.organisms.orderedRemove(idx);
+        org.deinit(allocator);
     }
 
     /// Used to change the fitness of Organisms in the Species to be higher
@@ -112,12 +107,8 @@ pub const Species = struct {
     /// size of the Species, so that fitness is "shared" by the Species.
     /// NOTE: Invocation of this method will result in the Species Organisms
     /// sorted by fitness in descending order, i.e. most fit will be first.
-    pub fn adjustFitness(self: *Species, opts: *Options) void {
-        var age_debt = (self.age - self.age_of_last_improvement + 1) - opts.dropoff_age;
-        if (age_debt == 0) {
-            age_debt = 1;
-        }
-
+    pub fn adjustFitness(self: *Species, opts: *const Options) void {
+        const age_debt: i64 = if ((self.age - self.age_of_last_improvement + 1) - opts.dropoff_age == 0) 1 else 0;
         for (self.organisms.items) |o| {
             // remember the original fitness before modifying
             o.og_fitness = o.fitness;
@@ -132,13 +123,10 @@ pub const Species = struct {
             // give fitness boost to some young age (niching)
             // the age_significance parameter is a system parameter
             // if it is 1, then young species get no fitness boost
-            if (self.age <= 10) {
-                o.fitness = o.fitness * opts.age_significance;
-            }
+            if (self.age <= 10) o.fitness = o.fitness * opts.age_significance;
+
             // do not allow negative fitness
-            if (o.fitness < 0) {
-                o.fitness = 0.0001;
-            }
+            if (o.fitness < 0) o.fitness = 0.0001;
 
             // share fitness w the species
             o.fitness = o.fitness / @as(f64, @floatFromInt(self.organisms.items.len));
@@ -166,24 +154,44 @@ pub const Species = struct {
     }
 
     /// Computes the maximal and average fitness of this Species.
-    pub fn computeMaxAndAvgFitness(self: *Species) MaxAvgFitness {
-        var res = MaxAvgFitness{};
+    pub fn computeMaxAndAvgFitness(self: *const Species) MaxAvgFitness {
+        var res: MaxAvgFitness = .{};
         var total: f64 = 0;
         for (self.organisms.items) |o| {
             total += o.fitness;
-            if (o.fitness > res.max) {
-                res.max = o.fitness;
-            }
+            if (o.fitness > res.max) res.max = o.fitness;
         }
-        if (self.organisms.items.len > 0) {
-            res.avg = total / @as(f64, @floatFromInt(self.organisms.items.len));
-        }
+        if (self.organisms.items.len > 0) res.avg = total / @as(f64, @floatFromInt(self.organisms.items.len));
         return res;
     }
 
+    /// The plain text format of a Species.
+    pub const neat = struct {
+        /// Writes this Species to `writer` in the plain text format: a comment with the Species' info, then the genomes
+        /// of its Organisms, the fittest first. `allocator` is only used for the sorted copy of the Organisms; the
+        /// Species itself is left unchanged.
+        pub fn write(self: *Species, allocator: std.mem.Allocator, writer: *std.Io.Writer) !void {
+            const avg = self.computeMaxAndAvgFitness().avg;
+            // print a comment on the Species info
+            try writer.print("/* Species #{d} : (Size {d}) (AF {d:.3}) (Age {d})  */\n", .{ self.id, self.organisms.items.len, avg, self.age });
+
+            // sort organisms - best fitness first
+            const sorted = try allocator.dupe(*Organism, self.organisms.items);
+            defer allocator.free(sorted);
+            std.mem.sort(*Organism, sorted, {}, fitnessDescending);
+
+            // print all the Organisms' Genomes
+            for (sorted) |org| {
+                try writer.print("/* Organism #{d} Fitness: {d:.3} Error: {d:.3} */\n", .{ org.genotype.id, org.fitness, org.error_value });
+                if (org.is_winner) try writer.print("/* ## $ WINNER ORGANISM FOR SPECIES #{d} $ ## */\n", .{self.id});
+                try Genome.neat.write(org.genotype, writer);
+            }
+        }
+    };
+
     /// Returns most fit organism for this Species.
-    pub fn findChampion(self: *Species) ?*Organism {
-        var champ_fitness: f64 = -std.math.inf(f64); // goNEAT compares against `-1`, but this should not hurt
+    pub fn findChampion(self: *const Species) ?*Organism {
+        var champ_fitness = -std.math.inf(f64); // below any fitness, so there is always a champion
         var champ: ?*Organism = null;
 
         for (self.organisms.items) |org| {
@@ -196,12 +204,8 @@ pub const Species = struct {
     }
 
     /// Returns the first Organism in this Species or null if empty.
-    pub fn firstOrganism(self: *Species) ?*Organism {
-        if (self.organisms.items.len > 0) {
-            return self.organisms.items[0];
-        } else {
-            return null;
-        }
+    pub fn firstOrganism(self: *const Species) ?*Organism {
+        return if (self.organisms.items.len > 0) self.organisms.items[0] else null;
     }
 
     /// Computes the collective offspring the entire Species (the sum of all
@@ -210,7 +214,7 @@ pub const Species = struct {
     /// parts are kept until they add up to 1. Returns the whole offspring
     /// count for this Species as well as fractional offspring left after
     /// computation (skim).
-    pub fn countOffspring(self: *Species, skim: f64) !OffspringCount {
+    pub fn countOffspring(self: *const Species, skim: f64) !OffspringCount {
         var org_off_int_part: i64 = undefined;
         var org_off_fract_part: f64 = undefined;
         var skim_int_part: f64 = undefined;
@@ -239,19 +243,19 @@ pub const Species = struct {
 
     /// Compute the number of Generations since the Species'
     /// fitness last improved.
-    pub fn lastImproved(self: *Species) i64 {
+    pub fn lastImproved(self: *const Species) i64 {
         return self.age - self.age_of_last_improvement;
     }
 
     /// Returns the size of this Species;
     /// i.e. the number of Organisms belonging to it.
-    pub fn size(self: *Species) usize {
+    pub fn size(self: *const Species) usize {
         return self.organisms.items.len;
     }
 
     /// Sorts the Organisms in this Species by fitness and returns
     /// the Organism with the highest fitness score.
-    pub fn sortFindChampion(self: *Species) ?*Organism {
+    pub fn sortFindChampion(self: *const Species) ?*Organism {
         var champ: ?*Organism = null;
         // sort the population (most fit first) and mark for death those after : survival_threshold * pop_size
         std.mem.sort(*Organism, self.organisms.items, {}, fitnessComparison);
@@ -264,11 +268,10 @@ pub const Species = struct {
     /// The sorted_species is ordered to have best Species in the beginning.
     /// Returns list of baby Organisms as a result of reproduction of all
     /// organisms in this species.
-    pub fn reproduce(self: *Species, allocator: std.mem.Allocator, io: std.Io, rand: std.Random, opts: *Options, generation: usize, pop: *Population, sorted_species: []*Species) ![]*Organism {
+    pub fn reproduce(self: *const Species, allocator: std.mem.Allocator, io: std.Io, rand: std.Random, opts: *Options, generation: usize, pop: *Population, sorted_species: []const *Species) ![]*Organism {
         // Check for a mistake
         if (self.expected_offspring > 0 and self.organisms.items.len == 0) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.err("attempt to reproduce out of empty species", .{}, @src());
+            neat_log.debug("attempt to reproduce out of empty species", .{});
             return ReproductionError.CannotReproduceEmptySpecies;
         }
 
@@ -285,28 +288,24 @@ pub const Species = struct {
 
         // Create the designated number of offspring for the Species one at a time
         var count: usize = 0;
-        // TODO (@cryptodeal): Re-enable logger once properly implemented.
-        // logger.debug("SPECIES ID: {d} ---- Expected Offspring #{d}", .{ self.id, self.expected_offspring }, @src());
+        neat_log.debug("SPECIES ID: {d} ---- Expected Offspring #{d}", .{ self.id, self.expected_offspring });
         while (count < @as(usize, @intCast(self.expected_offspring))) : (count += 1) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.debug("SPECIES: Offspring #{d} from {d}, (species: {d})", .{ count, self.expected_offspring, self.id }, @src());
+            neat_log.debug("SPECIES: Offspring #{d} from {d}, (species: {d})", .{ count, self.expected_offspring, self.id });
             var mut_struct_offspring = false;
             var mate_offspring = false;
 
             // debug trap
             if (self.expected_offspring > opts.pop_size) {
-                // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                // logger.warn("SPECIES: Species [{d}] expected offspring: {d} exceeds population size limit: {d}", .{ self.id, self.expected_offspring, opts.pop_size }, @src());
+                neat_log.warn("SPECIES: Species [{d}] expected offspring: {d} exceeds population size limit: {d}", .{ self.id, self.expected_offspring, opts.pop_size });
             }
 
             var baby: ?*Organism = null;
             if (the_champ.super_champ_offspring > 0) {
-                // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                // logger.debug("SPECIES: Reproduce super champion", .{}, @src());
+                neat_log.debug("SPECIES: Reproduce super champion", .{});
 
                 // If we have a super_champ (Population champion), finish off some special clones
-                var mom = the_champ;
-                var new_genome = try mom.genotype.duplicate(allocator, @as(i64, @intCast(count)));
+                const mom = the_champ;
+                const new_genome = try mom.genotype.duplicate(allocator, @as(i64, @intCast(count)));
 
                 // Most superchamp offspring will have their connection weights mutated only
                 // The last offspring will be an exact duplicate of this super_champ
@@ -331,48 +330,42 @@ pub const Species = struct {
                 }
                 the_champ.super_champ_offspring -= 1;
             } else if (!champ_clone_done and self.expected_offspring > 5) {
-                // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                // logger.debug("SPECIES: Clone species champion", .{}, @src());
+                neat_log.debug("SPECIES: Clone species champion", .{});
                 // If we have a Species champion, just clone it
-                var mom = the_champ; // Mom is the champ
+                const mom = the_champ; // Mom is the champ
                 const new_genome = try mom.genotype.duplicate(allocator, @as(i64, @intCast(count)));
                 // Baby is just like mom
                 champ_clone_done = true;
                 // create the new baby organism
                 baby = try Organism.init(allocator, 0, new_genome, generation);
             } else if (rand.float(f64) < opts.mut_only_prob or pool_size == 1) {
-                // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                // logger.debug("SPECIES: Reproduce by applying random mutation:", .{}, @src());
+                neat_log.debug("SPECIES: Reproduce by applying random mutation:", .{});
                 // Apply mutations
                 const org_num = rand.uintLessThan(usize, pool_size); // select random mom
-                var mom = self.organisms.items[org_num];
-                var new_genome = try mom.genotype.duplicate(allocator, @as(i64, @intCast(count)));
+                const mom = self.organisms.items[org_num];
+                const new_genome = try mom.genotype.duplicate(allocator, @as(i64, @intCast(count)));
 
                 // Do the mutation depending on probabilities of various mutations
                 if (rand.float(f64) < opts.mut_add_node_prob) {
-                    // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                    // logger.debug("SPECIES: ---> mutateAddNode", .{}, @src());
+                    neat_log.debug("SPECIES: ---> mutateAddNode", .{});
 
                     // Mutate add node
                     _ = try new_genome.mutateAddNode(allocator, io, rand, pop, opts);
                     mut_struct_offspring = true;
                 } else if (rand.float(f64) < opts.mut_add_link_prob) {
-                    // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                    // logger.debug("SPECIES: ---> mutateAddLink", .{}, @src());
+                    neat_log.debug("SPECIES: ---> mutateAddLink", .{});
 
                     // Mutate add link
                     _ = try new_genome.mutateAddLink(allocator, io, rand, pop, opts, generation);
                     mut_struct_offspring = true;
                 } else if (rand.float(f64) < opts.mut_connect_sensors) {
-                    // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                    // logger.debug("SPECIES: ---> mutateConnectSensors", .{}, @src());
+                    neat_log.debug("SPECIES: ---> mutateConnectSensors", .{});
 
                     mut_struct_offspring = try new_genome.mutateConnectSensors(allocator, io, rand, pop, opts);
                 }
 
                 if (!mut_struct_offspring) {
-                    // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                    // logger.debug("SPECIES: ---> mutateAllNonstructural", .{}, @src());
+                    neat_log.debug("SPECIES: ---> mutateAllNonstructural", .{});
 
                     // If we didn't do a structural mutation, we do the other kinds
                     _ = try new_genome.mutateAllNonstructural(rand, opts);
@@ -381,25 +374,22 @@ pub const Species = struct {
                 // Create the new baby organism
                 baby = try Organism.init(allocator, 0, new_genome, generation);
             } else {
-                // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                // logger.debug("SPECIES: Reproduce by mating:", .{}, @src());
+                neat_log.debug("SPECIES: Reproduce by mating:", .{});
 
                 // Otherwise we should mate
                 var org_num = rand.uintLessThan(usize, pool_size); // select random mom
-                var mom = self.organisms.items[org_num];
+                const mom = self.organisms.items[org_num];
 
                 // choose random dad
                 var dad: *Organism = undefined;
                 if (rand.float(f64) > opts.interspecies_mate_rate) {
-                    // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                    // logger.debug("SPECIES: ---> mate within species", .{}, @src());
+                    neat_log.debug("SPECIES: ---> mate within species", .{});
 
                     // Mate within Species
                     org_num = rand.uintLessThan(usize, pool_size);
                     dad = self.organisms.items[org_num];
                 } else {
-                    // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                    // logger.debug("SPECIES: ---> mate outside species", .{}, @src());
+                    neat_log.debug("SPECIES: ---> mate outside species", .{});
 
                     // Mate outside Species
                     var rand_species = self;
@@ -419,20 +409,17 @@ pub const Species = struct {
                 // Perform mating based on probabilities of different mating types
                 var new_genome: *Genome = undefined;
                 if (rand.float(f64) < opts.mate_multipoint_prob) {
-                    // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                    // logger.debug("SPECIES: ------> mateMultipoint", .{}, @src());
+                    neat_log.debug("SPECIES: ------> mateMultipoint", .{});
 
                     // mate multipoint baby
                     new_genome = try mom.genotype.mateMultipoint(allocator, rand, dad.genotype, @as(i64, @intCast(count)), mom.og_fitness, dad.og_fitness);
                 } else if (rand.float(f64) < opts.mate_multipoint_avg_prob / (opts.mate_multipoint_avg_prob + opts.mate_singlepoint_prob)) {
-                    // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                    // logger.debug("SPECIES: ------> mateMultipointAvg", .{}, @src());
+                    neat_log.debug("SPECIES: ------> mateMultipointAvg", .{});
 
                     // mate multipoint_avg baby
                     new_genome = try mom.genotype.mateMultipointAvg(allocator, rand, dad.genotype, @as(i64, @intCast(count)), mom.og_fitness, dad.og_fitness);
                 } else {
-                    // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                    // logger.debug("SPECIES: ------> mateSinglepoint", .{}, @src());
+                    neat_log.debug("SPECIES: ------> mateSinglepoint", .{});
 
                     // mate singlepoint baby
                     new_genome = try mom.genotype.mateSinglepoint(allocator, rand, dad.genotype, @as(i64, @intCast(count)));
@@ -443,33 +430,28 @@ pub const Species = struct {
                 // Determine whether to mutate the baby's Genome
                 // This is done randomly or if the mom and dad are the same organism
                 if (rand.float(f64) > opts.mate_only_prob or dad.genotype.id == mom.genotype.id or dad.genotype.compatability(mom.genotype, opts) == 0) {
-                    // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                    // logger.debug("SPECIES: ------> Mutate baby genome:", .{}, @src());
+                    neat_log.debug("SPECIES: ------> Mutate baby genome:", .{});
 
                     // Do the mutation depending on probabilities of  various mutations
                     if (rand.float(f64) < opts.mut_add_node_prob) {
-                        // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                        // logger.debug("SPECIES: ---------> mutateAddNode", .{}, @src());
+                        neat_log.debug("SPECIES: ---------> mutateAddNode", .{});
 
                         // mutateAddNode
                         _ = try new_genome.mutateAddNode(allocator, io, rand, pop, opts);
                         mut_struct_offspring = true;
                     } else if (rand.float(f64) < opts.mut_add_link_prob) {
-                        // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                        // logger.debug("SPECIES: ---------> mutateAddLink", .{}, @src());
+                        neat_log.debug("SPECIES: ---------> mutateAddLink", .{});
 
                         // mutateAddLink
                         _ = try new_genome.mutateAddLink(allocator, io, rand, pop, opts, generation);
                         mut_struct_offspring = true;
                     } else if (rand.float(f64) < opts.mut_connect_sensors) {
-                        // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                        // logger.debug("SPECIES: ---------> mutateConnectSensors", .{}, @src());
+                        neat_log.debug("SPECIES: ---------> mutateConnectSensors", .{});
                         mut_struct_offspring = try new_genome.mutateConnectSensors(allocator, io, rand, pop, opts);
                     }
 
                     if (!mut_struct_offspring) {
-                        // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                        // logger.debug("SPECIES: ---------> mutateAllNonstructural", .{}, @src());
+                        neat_log.debug("SPECIES: ---------> mutateAllNonstructural", .{});
                         // If we didn't do a structural mutation, we do the other kinds
                         _ = try new_genome.mutateAllNonstructural(rand, opts);
                     }
@@ -484,16 +466,21 @@ pub const Species = struct {
     }
 };
 
+/// The errors returned by `Species.reproduce`.
 pub const ReproductionError = error{CannotReproduceEmptySpecies} || GenomeError || std.mem.Allocator.Error;
 
+/// Creates a new Species for the baby Organism, adds it to the Population and puts the baby in it.
 pub fn createFirstSpecies(allocator: std.mem.Allocator, pop: *Population, baby: *Organism) !void {
+    neat_log.debug("SPECIES: Create first species for baby organism [{d}]", .{baby.genotype.id});
     pop.last_species += 1;
     var species = try Species.initNovel(allocator, pop.last_species, true);
     try pop.species.append(allocator, species);
     try species.addOrganism(allocator, baby); // add the new offspring
     baby.species = species; // point offspring to its species
+    neat_log.debug("SPECIES: # of species in population: {d}, new species id: {d}", .{ pop.species.items.len, species.id });
 }
 
+/// Builds a test Species with id `id` and 3 Organisms with the test genome (a test helper). The caller owns it.
 pub fn buildTestSpeciesWithOrganisms(allocator: std.mem.Allocator, id: usize) !*Species {
     var gen = try buildTestGenome(allocator, 1);
     defer gen.deinit(allocator);
@@ -507,9 +494,9 @@ pub fn buildTestSpeciesWithOrganisms(allocator: std.mem.Allocator, id: usize) !*
     return sp;
 }
 
-/// Sorts Species by the maximal fitness of their Organisms (goNEAT `ByOrganismFitness`).
-/// Lower maximal fitness is less; use with `std.mem.reverse` for the most fit Species first.
-pub fn speciesMaxFitnessSort(_: void, a: *Species, b: *Species) bool {
+/// Sorts Species by the maximal fitness of their Organisms. Lower maximal fitness is less; use with `std.mem.reverse`
+/// for the most fit Species first.
+pub fn speciesMaxFitnessSort(_: void, a: *const Species, b: *const Species) bool {
     return a.computeMaxAndAvgFitness().max < b.computeMaxAndAvgFitness().max;
 }
 
@@ -520,7 +507,7 @@ test "Species adjust fitness" {
 
     // configuration
     var activators = [_]NodeActivationType{.sigmoid_steepened};
-    var activators_prob = [_]f64{1.0};
+    var activators_prob = [_]f64{1};
     var options = Options{
         .node_activators = &activators,
         .node_activators_prob = &activators_prob,
@@ -532,8 +519,8 @@ test "Species adjust fitness" {
 
     // test results
     try std.testing.expect(sp.organisms.items[0].is_champion);
-    try std.testing.expectEqual(@as(i64, 1), sp.age_of_last_improvement);
-    try std.testing.expectEqual(@as(f64, 15), sp.max_fitness_ever);
+    try std.testing.expectEqual(1, sp.age_of_last_improvement);
+    try std.testing.expectEqual(15, sp.max_fitness_ever);
     try std.testing.expect(sp.organisms.items[2].to_eliminate);
 }
 
@@ -546,8 +533,8 @@ test "Species count offspring" {
     }
     var res = try sp.countOffspring(0.5);
     sp.expected_offspring = res.expected;
-    try std.testing.expectEqual(@as(i64, 5), sp.expected_offspring);
-    try std.testing.expectEqual(@as(f64, 0), res.skim);
+    try std.testing.expectEqual(5, sp.expected_offspring);
+    try std.testing.expectEqual(0, res.skim);
 
     // build and test another species
     var sp2 = try buildTestSpeciesWithOrganisms(allocator, 2);
@@ -557,8 +544,8 @@ test "Species count offspring" {
     }
     res = try sp.countOffspring(0.4);
     sp2.expected_offspring = res.expected;
-    try std.testing.expectEqual(@as(i64, 4), sp2.expected_offspring);
-    try std.testing.expectEqual(@as(f64, 0.9), res.skim);
+    try std.testing.expectEqual(4, sp2.expected_offspring);
+    try std.testing.expectEqual(0.9, res.skim);
 }
 
 test "Species compute max fitness" {
@@ -566,13 +553,12 @@ test "Species compute max fitness" {
     var sp = try buildTestSpeciesWithOrganisms(allocator, 1);
     defer sp.deinit(allocator);
     var avg_check: f64 = 0;
-    for (sp.organisms.items) |o| {
-        avg_check += o.fitness;
-    }
+    for (sp.organisms.items) |o| avg_check += o.fitness;
+
     avg_check /= @as(f64, @floatFromInt(sp.organisms.items.len));
 
     const res = sp.computeMaxAndAvgFitness();
-    try std.testing.expectEqual(@as(f64, 15), res.max);
+    try std.testing.expectEqual(15, res.max);
     try std.testing.expectEqual(avg_check, res.avg);
 }
 
@@ -582,7 +568,7 @@ test "Species find champion" {
     defer sp.deinit(allocator);
 
     const champ = sp.findChampion();
-    try std.testing.expectEqual(@as(f64, 15), champ.?.fitness);
+    try std.testing.expectEqual(15, champ.?.fitness);
 }
 
 test "Species remove organism" {
@@ -617,7 +603,7 @@ test "Species reproduce" {
 
     // configuration
     var activators = [_]NodeActivationType{.sigmoid_steepened};
-    var activators_prob = [_]f64{1.0};
+    var activators_prob = [_]f64{1};
     var options = Options{
         .node_activators = &activators,
         .node_activators_prob = &activators_prob,
@@ -678,4 +664,62 @@ test "Species reproduce fail" {
     // the population is not used before the empty species check
     const pop: *Population = undefined;
     try std.testing.expectError(error.CannotReproduceEmptySpecies, sp.reproduce(allocator, std.testing.io, prng.random(), &options, 1, pop, &.{}));
+}
+
+/// Builds a Species with 3 Organisms of fitness 5, 10 and 15 (times `id`), all with the test genome.
+fn buildSpeciesWithOrganisms(allocator: std.mem.Allocator, id: i64) !*Species {
+    var gen = try buildTestGenome(allocator, 1);
+    defer gen.deinit(allocator);
+    var sp = try Species.init(allocator, id);
+    errdefer sp.deinit(allocator);
+    for (0..3) |i| {
+        const org = try Organism.init(allocator, @as(f64, @floatFromInt(i + 1)) * 5 * @as(f64, @floatFromInt(id)), try gen.duplicate(allocator, gen.id), @intCast(id));
+        errdefer org.deinit(allocator);
+        try sp.addOrganism(allocator, org);
+    }
+    return sp;
+}
+
+test "Species.neat.write" {
+    const allocator = std.testing.allocator;
+    var sp = try buildSpeciesWithOrganisms(allocator, 1);
+    defer sp.deinit(allocator);
+    sp.organisms.items[1].is_winner = true;
+
+    const genome_str =
+        \\genomestart 1
+        \\trait 1 0.1 0 0 0 0 0 0 0
+        \\trait 2 0.3 0 0 0 0 0 0 0
+        \\trait 3 0.2 0 0 0 0 0 0 0
+        \\node 1 0 1 1 null
+        \\node 2 0 1 1 null
+        \\node 3 0 1 3 sigmoid_steepened
+        \\node 4 0 0 2 sigmoid_steepened
+        \\gene 1 1 4 1.5 false 1 0 true
+        \\gene 3 2 4 2.5 false 2 0 true
+        \\gene 2 3 4 3.5 false 3 0 true
+        \\genomeend 1
+        \\
+    ;
+    const expected = "/* Species #1 : (Size 3) (AF 10.000) (Age 1)  */\n" ++
+        "/* Organism #1 Fitness: 15.000 Error: 0.000 */\n" ++ genome_str ++
+        "/* Organism #1 Fitness: 10.000 Error: 0.000 */\n" ++
+        "/* ## $ WINNER ORGANISM FOR SPECIES #1 $ ## */\n" ++ genome_str ++
+        "/* Organism #1 Fitness: 5.000 Error: 0.000 */\n" ++ genome_str;
+
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try Species.neat.write(sp, allocator, &out.writer);
+    try std.testing.expectEqualStrings(expected, out.written());
+
+    // the Species' own Organisms keep their order
+    try std.testing.expectEqual(5, sp.organisms.items[0].fitness);
+}
+
+test "Species.neat.write error" {
+    const allocator = std.testing.allocator;
+    var sp = try buildSpeciesWithOrganisms(allocator, 1);
+    defer sp.deinit(allocator);
+    var failing: std.Io.Writer = .failing;
+    try std.testing.expectError(error.WriteFailed, Species.neat.write(sp, allocator, &failing));
 }

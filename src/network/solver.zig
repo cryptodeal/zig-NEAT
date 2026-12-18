@@ -2,45 +2,48 @@
 
 const std = @import("std");
 
+/// The Solver interface type.
 pub const Self = @This();
 
-// The type erased pointer to the Solver implementation
+/// The type erased pointer to the Solver implementation.
 ptr: *anyopaque,
+/// The Solver implementation's functions.
 vtable: *const VTable,
 
+/// The functions a Solver implements; see the methods that call them.
 pub const VTable = struct {
     /// Propagates activation wave through all Network nodes by the provided number of steps in forward direction.
     /// Normally the number of steps should be equal to the activation depth of the Network.
     /// Returns true if activation wave passed from all inputs to the output nodes.
-    forwardSteps: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, steps: usize) anyerror!bool,
+    forwardSteps: *const fn (*anyopaque, allocator: std.mem.Allocator, steps: usize) anyerror!bool,
 
     /// Propagates activation wave through all Network nodes by the provided number of steps by recursion from output nodes
     /// Returns true if activation wave passed from all inputs to the output nodes.
-    recursiveSteps: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) anyerror!bool,
+    recursiveSteps: *const fn (*anyopaque, allocator: std.mem.Allocator) anyerror!bool,
 
     /// Attempts to relax Network given number of steps until giving up. The Network is considered relaxed when absolute
     /// value of the change at any given point is less than `max_allowed_signal_delta` during activation waves propagation.
     /// If `max_allowed_signal_delta` value is less than or equal to 0, the method will return true without checking for relaxation.
-    relax: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, max_steps: usize, max_allowed_signal_delta: f64) anyerror!bool,
+    relax: *const fn (*anyopaque, allocator: std.mem.Allocator, max_steps: usize, max_allowed_signal_delta: f64) anyerror!bool,
 
     /// Flushes Network state by removing all current activations. Returns true if Network flushed successfully or
     /// error.
-    flush: *const fn (ctx: *anyopaque) anyerror!bool,
+    flush: *const fn (*anyopaque) anyerror!bool,
 
-    /// Set sensors values to the input nodes of the Network.
-    loadSensors: *const fn (ctx: *anyopaque, inputs: []f64) anyerror!void,
+    /// Loads the sensor values into the network's input nodes.
+    loadSensors: *const fn (*anyopaque, inputs: []f64) anyerror!void,
 
     /// Read output values from the output nodes of the Network.
-    readOutputs: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) anyerror![]f64,
+    readOutputs: *const fn (*anyopaque, allocator: std.mem.Allocator) anyerror![]f64,
 
     /// Returns the total number of neural units in the Network.
-    nodeCount: *const fn (ctx: *anyopaque) usize,
+    nodeCount: *const fn (*anyopaque) usize,
 
     /// Returns the total number of links between nodes in the Network.
-    linkCount: *const fn (ctx: *anyopaque) usize,
+    linkCount: *const fn (*anyopaque) usize,
 
-    /// Frees all associated memory from underlying implementation.
-    deinit: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) void,
+    /// Frees the solver implementation.
+    deinit: *const fn (*anyopaque, allocator: std.mem.Allocator) void,
 };
 
 // define interface methods wrapping vtable calls
@@ -71,12 +74,12 @@ pub fn flush(self: Self) !bool {
     return self.vtable.flush(self.ptr);
 }
 
-/// Set sensors values to the input nodes of the Network.
+/// Loads the sensor values into the network's input nodes. See the implementation for how bias values are handled.
 pub fn loadSensors(self: Self, inputs: []f64) !void {
     return self.vtable.loadSensors(self.ptr, inputs);
 }
 
-/// Read output values from the output nodes of the Network.
+/// Returns the activation values of the network's output nodes. The caller owns the result.
 pub fn readOutputs(self: Self, allocator: std.mem.Allocator) ![]f64 {
     return self.vtable.readOutputs(self.ptr, allocator);
 }
@@ -91,7 +94,7 @@ pub fn linkCount(self: Self) usize {
     return self.vtable.linkCount(self.ptr);
 }
 
-/// Frees all associated memory from underlying implementation.
+/// Frees the solver implementation (calls its `deinit`).
 pub fn deinit(self: Self, allocator: std.mem.Allocator) void {
     return self.vtable.deinit(self.ptr, allocator);
 }
@@ -124,7 +127,7 @@ pub fn init(network_solver: anytype) Self {
             return self.flush();
         }
 
-        fn loadSensors(ctx: *anyopaque, inputs: []f64) !void {
+        fn loadSensors(ctx: *anyopaque, inputs: []const f64) !void {
             const self: Ptr = @ptrCast(@alignCast(ctx));
             try self.loadSensors(inputs);
         }
