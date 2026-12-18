@@ -9,14 +9,16 @@ const Population = @import("../genetics/population.zig").Population;
 
 const Self = @This();
 
-// The type erased pointer to the GenerationEvaluator implementation
+/// The type erased pointer to the GenerationEvaluator implementation.
 ptr: *anyopaque,
+/// The GenerationEvaluator implementation's functions.
 vtable: *const VTable,
 
+/// The functions a GenerationEvaluator implements.
 pub const VTable = struct {
     /// Invoked to evaluate one generation of population of organisms
     /// within given execution context.
-    generationEvaluate: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, io: std.Io, rand: std.Random, opts: *Options, pop: *Population, epoch: *Generation) anyerror!void,
+    generationEvaluate: *const fn (*anyopaque, allocator: std.mem.Allocator, io: std.Io, rand: std.Random, opts: *Options, pop: *Population, epoch: *Generation) anyerror!void,
 };
 
 /// Invoked to evaluate one generation of population of organisms within given execution context.

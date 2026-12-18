@@ -1,6 +1,6 @@
 .{
     .name = .zigNEAT,
-    .version = "0.0.2",
+    .version = "0.1.0",
     .fingerprint = 0x59632e58ba11daf8,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{},

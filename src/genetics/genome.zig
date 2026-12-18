@@ -1,4 +1,5 @@
 const std = @import("std");
+const neat_log = @import("../log.zig");
 const trait = @import("../trait.zig");
 const neat_pop = @import("population.zig");
 const root = @import("root.zig");
@@ -8,8 +9,6 @@ const net_node = @import("../network/nnode.zig");
 const net_gene = @import("gene.zig");
 const net_mimo = @import("mimo_gene.zig");
 const utils = @import("../utils/utils.zig");
-// TODO (@cryptodeal): Re-enable logger once properly implemented.
-// const logger = @constCast(opts.logger);
 
 const NodeActivationType = @import("../math/activations.zig").NodeActivationType;
 const randSign = @import("../math/root.zig").randSign;
@@ -20,22 +19,17 @@ const InnovationType = root.InnovationType;
 const MutatorType = root.MutatorType;
 const GenomeCompatibilityMethod = opts.GenomeCompatibilityMethod;
 const Trait = trait.Trait;
-// const TraitJSON = trait.TraitJSON;
 const num_trait_params = trait.num_trait_params;
 const NNode = net_node.NNode;
-const NNodeSerialized = net_node.Serialized;
 const NodeNeuronType = @import("../network/root.zig").NodeNeuronType;
 const Network = @import("../network/network.zig").Network;
 const Gene = net_gene.Gene;
-const GeneSerialized = net_gene.Serialized;
 const Link = @import("../network/link.zig").Link;
 const MIMOControlGene = net_mimo.MIMOControlGene;
-const MIMOControlGeneSerialized = net_mimo.Serialized;
 const Innovation = innov.Innovation;
 const Population = neat_pop.Population;
-const readFile = utils.readFile;
 
-/// The Genome ErrorSet.
+/// The errors returned by Genome operations, such as mutations, mating and checks of a Genome's consistency.
 pub const GenomeError = error{
     GenomeMissingPhenotype,
     GenomeHasNoNodes,
@@ -88,9 +82,9 @@ pub const GenomeError = error{
 /// Each Gene in (3) has a marker telling when it arose historically. Thus, these Genes can be used to speciate the
 /// population, and the list of Genes provide an evolutionary history of innovation and link-building.
 pub const Genome = struct {
-    /// The Genome's Id.
+    /// The Genome's id.
     id: i64,
-    /// The parameters conglomerations.
+    /// The Traits (parameter sets) referenced by the Genome's nodes and genes, owned by the Genome.
     traits: []*Trait,
     /// The list of NNodes for the network.
     nodes: []*NNode,
@@ -103,7 +97,230 @@ pub const Genome = struct {
     /// Allows fast lookup to determine if node with specific Id belongs to this Genome.
     node_by_id_map: std.AutoHashMapUnmanaged(i64, *NNode) = .empty,
 
-    /// Initializes a new Genome.
+    /// The JSON format of a Genome: its id, traits, nodes, genes and modules.
+    pub const json = struct {
+        /// A Genome as stored in JSON, before its nodes, genes and modules are linked to each other.
+        pub const Serialized = struct {
+            /// The Genome's id.
+            id: i64,
+            /// The Genome's nodes.
+            nodes: []NNode.json.Serialized,
+            /// The Genome's traits.
+            traits: []*Trait,
+            /// The Genome's genes, whose links refer to nodes and traits by id.
+            genes: []Gene.json.Serialized,
+            /// The Genome's control genes (modules), if any.
+            modules: ?[]MIMOControlGene.json.Serialized,
+        };
+
+        /// Reads a Genome in the JSON format from the file at `path` (see `read`).
+        pub fn readFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !*Genome {
+            var file = try getReadableFile(io, path);
+            defer file.close(io);
+            var buf: [4096]u8 = undefined;
+            var reader = file.reader(io, &buf);
+            return read(allocator, &reader.interface);
+        }
+
+        /// Reads a Genome in the JSON format from `reader`. The caller owns the returned Genome.
+        pub fn read(allocator: std.mem.Allocator, reader: *std.Io.Reader) !*Genome {
+            var json_reader = std.json.Reader.init(allocator, reader);
+            defer json_reader.deinit();
+            // Parsed into an arena, and everything the genome keeps is copied out of it: if the JSON is
+            // malformed and parsing fails partway, `std.json.parseFromTokenSourceLeaky` wouldn't free what it had
+            // already allocated, whereas the arena of `parseFromTokenSource` is always freed.
+            const parsed_json = try std.json.parseFromTokenSource(json.Serialized, allocator, &json_reader, .{});
+            defer parsed_json.deinit();
+            const parsed = parsed_json.value;
+
+            // copy the traits; the nodes, genes and modules below refer to these copies
+            const traits = try allocator.alloc(*Trait, parsed.traits.len);
+            var trait_count: usize = 0;
+            errdefer {
+                for (traits[0..trait_count]) |t| t.deinit(allocator);
+                allocator.free(traits);
+            }
+            for (parsed.traits) |t| {
+                traits[trait_count] = try Trait.initCopy(allocator, t);
+                trait_count += 1;
+            }
+
+            const nodes = try allocator.alloc(*NNode, parsed.nodes.len);
+            var node_count: usize = 0;
+            errdefer {
+                for (nodes[0..node_count]) |n| n.deinit(allocator);
+                allocator.free(nodes);
+            }
+            for (parsed.nodes) |n| {
+                nodes[node_count] = try NNode.json.deserialize(allocator, n, traits);
+                node_count += 1;
+            }
+
+            const genes = try allocator.alloc(*Gene, parsed.genes.len);
+            var gene_count: usize = 0;
+            errdefer {
+                for (genes[0..gene_count]) |g| g.deinit(allocator);
+                allocator.free(genes);
+            }
+            for (parsed.genes) |g| {
+                genes[gene_count] = try Gene.json.deserialize(allocator, g, traits, nodes);
+                gene_count += 1;
+            }
+
+            if (parsed.modules) |parsed_modules| {
+                const modules = try allocator.alloc(*MIMOControlGene, parsed_modules.len);
+                var module_count: usize = 0;
+                errdefer {
+                    for (modules[0..module_count]) |m| m.deinit(allocator);
+                    allocator.free(modules);
+                }
+                for (parsed_modules) |m| {
+                    modules[module_count] = try MIMOControlGene.json.deserialize(allocator, m, traits, nodes);
+                    module_count += 1;
+                }
+                return Genome.initModular(allocator, parsed.id, traits, nodes, genes, modules);
+            } else {
+                return Genome.init(allocator, parsed.id, traits, nodes, genes);
+            }
+        }
+
+        /// Writes this Genome in the JSON format to the file at `path`, creating any missing directories.
+        pub fn writeFile(self: *const Genome, io: std.Io, path: []const u8) !void {
+            var output_file = try getWritableFile(io, path);
+            defer output_file.close(io);
+            var buf: [4096]u8 = undefined;
+            var writer = output_file.writer(io, &buf);
+            try write(self, &writer.interface);
+        }
+
+        /// Writes this Genome in the JSON format to `writer`.
+        pub fn write(self: *const Genome, writer: *std.Io.Writer) !void {
+            try std.json.Stringify.value(self, .{}, writer);
+            try writer.flush();
+        }
+    };
+
+    /// The plain text format of a Genome: a `genomestart` line, its traits, nodes and genes, then a `genomeend` line.
+    pub const neat = struct {
+        /// Reads a Genome in the plain text format from the file at `path` (see `read`).
+        pub fn readFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !*Genome {
+            var file = try getReadableFile(io, path);
+            defer file.close(io);
+            var buffer: [4096]u8 = undefined;
+            var reader = file.reader(io, &buffer);
+            return read(allocator, &reader.interface);
+        }
+
+        /// Reads a Genome in the plain text format from `reader`, line by line.
+        /// Comment lines (`/* ...`) are logged at the info level, and lines with an unknown keyword are skipped.
+        ///
+        /// Reading stops after the `genomeend` line, so the
+        /// same reader can be passed again to read the next Genome (`Population.neat.read` relies on this).
+        pub fn read(allocator: std.mem.Allocator, reader: *std.Io.Reader) !*Genome {
+            var genome_id: i64 = 0;
+            var trait_list: std.ArrayList(*Trait) = .empty;
+            var node_list: std.ArrayList(*NNode) = .empty;
+            var gene_list: std.ArrayList(*Gene) = .empty;
+            errdefer {
+                for (gene_list.items) |g| g.deinit(allocator);
+                gene_list.deinit(allocator);
+                for (node_list.items) |n| n.deinit(allocator);
+                node_list.deinit(allocator);
+                for (trait_list.items) |t| t.deinit(allocator);
+                trait_list.deinit(allocator);
+            }
+            // a final line ending doesn't start another (empty) line
+            // and a trailing '\r' is dropped from each line
+            while (try reader.takeDelimiter('\n')) |raw_line| {
+                const line = std.mem.trimEnd(u8, raw_line, "\r");
+                var split = std.mem.splitScalar(u8, line, ' ');
+                const first = split.first();
+                const rest = split.rest();
+                if (split.next() == null) {
+                    neat_log.debug("line: [{s}] can not be split when reading Genome\n", .{line});
+                    return error.MalformedGenomeFile;
+                }
+
+                if (std.mem.eql(u8, first, "/*")) {
+                    // log comments with Info level
+                    neat_log.info("{s}", .{line});
+                } else if (std.mem.eql(u8, first, "trait")) {
+                    const new_trait = try Trait.neat.deserialize(allocator, rest);
+                    trait_list.append(allocator, new_trait) catch |err| {
+                        new_trait.deinit(allocator);
+                        return err;
+                    };
+                } else if (std.mem.eql(u8, first, "node")) {
+                    const new_node = try NNode.neat.deserialize(allocator, rest, trait_list.items);
+                    node_list.append(allocator, new_node) catch |err| {
+                        new_node.deinit(allocator);
+                        return err;
+                    };
+                } else if (std.mem.eql(u8, first, "gene")) {
+                    const new_gene = try Gene.neat.deserialize(allocator, rest, trait_list.items, node_list.items);
+                    gene_list.append(allocator, new_gene) catch |err| {
+                        new_gene.deinit(allocator);
+                        return err;
+                    };
+                } else if (std.mem.eql(u8, first, "genomeend")) {
+                    genome_id = try std.fmt.parseInt(i64, rest, 10);
+                    break;
+                }
+            }
+            const traits = try trait_list.toOwnedSlice(allocator);
+            errdefer {
+                for (traits) |t| t.deinit(allocator);
+                allocator.free(traits);
+            }
+            const nodes = try node_list.toOwnedSlice(allocator);
+            errdefer {
+                for (nodes) |n| n.deinit(allocator);
+                allocator.free(nodes);
+            }
+            const genes = try gene_list.toOwnedSlice(allocator);
+            errdefer {
+                for (genes) |g| g.deinit(allocator);
+                allocator.free(genes);
+            }
+            return Genome.init(allocator, genome_id, traits, nodes, genes);
+        }
+
+        /// Writes this Genome in the plain text format to the file at `path`, creating any missing directories.
+        pub fn writeFile(self: *const Genome, io: std.Io, path: []const u8) !void {
+            var output_file = try getWritableFile(io, path);
+            defer output_file.close(io);
+            var buffer: [4096]u8 = undefined;
+            var writer = output_file.writer(io, &buffer);
+            return write(self, &writer.interface);
+        }
+
+        /// Writes this Genome to `writer` in the plain text format. Control genes (modules) are not written.
+        pub fn write(self: *const Genome, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+            // marks the start of genome encoding
+            try writer.print("genomestart {d}\n", .{self.id});
+            for (self.traits) |tr| {
+                try writer.writeAll("trait ");
+                try Trait.neat.write(tr, writer);
+                try writer.writeByte('\n');
+            }
+            for (self.nodes) |nd| {
+                try writer.writeAll("node ");
+                try NNode.neat.write(nd, writer);
+                try writer.writeByte('\n');
+            }
+            for (self.genes) |gn| {
+                try writer.writeAll("gene ");
+                try Gene.neat.write(gn, writer);
+                try writer.writeByte('\n');
+            }
+            // marks the end of genome encoding
+            try writer.print("genomeend {d}\n", .{self.id});
+            try writer.flush();
+        }
+    };
+
+    /// Allocates a new Genome with the given id, taking ownership of the traits `t`, nodes `n` and genes `g`. The
+    /// caller owns it.
     pub fn init(allocator: std.mem.Allocator, id: i64, t: []*Trait, n: []*NNode, g: []*Gene) !*Genome {
         const genome: *Genome = try allocator.create(Genome);
         genome.* = .{
@@ -117,7 +334,8 @@ pub const Genome = struct {
         return genome;
     }
 
-    /// Initializes a new modular Genome.
+    /// Allocates a new modular Genome (see `init`), also taking ownership of the control genes `mimo`. The caller owns
+    /// it.
     pub fn initModular(allocator: std.mem.Allocator, id: i64, t: []*Trait, n: []*NNode, g: []*Gene, mimo: []*MIMOControlGene) !*Genome {
         var genome: *Genome = try Genome.init(allocator, id, t, n, g);
         genome.control_genes = mimo;
@@ -127,9 +345,9 @@ pub const Genome = struct {
     /// Initializes a new Genome with `in` inputs, `out` outputs, `n` out of `max_hidden` hidden units, and random
     /// connectivity. If `recurrent` is true then recurrent connections will be included. The last input is a bias
     /// `link_prob` is the probability of a link. The resulting Genome is not modular.
-    pub fn initRand(allocator: std.mem.Allocator, rand: std.Random, new_id: i64, in: i64, out: i64, n: i64, max_hidden: i64, recurrent: bool, link_prob: f64, opt: *Options) !*Genome {
+    pub fn initRand(allocator: std.mem.Allocator, rand: std.Random, new_id: i64, in: i64, out: i64, n: i64, max_hidden: i64, recurrent: bool, link_prob: f64, opt: *const Options) !*Genome {
         const total_nodes = in + out + max_hidden;
-        const matrix_dim = @as(usize, @intCast(total_nodes * total_nodes));
+        const matrix_dim: usize = @intCast(total_nodes * total_nodes);
 
         // init cxn matrix (will be randomized)
         const cm = try allocator.alloc(bool, matrix_dim);
@@ -137,7 +355,7 @@ pub const Genome = struct {
 
         // no nodes above this number for genome
         const max_node = in + n;
-        const first_output = @as(usize, @intCast(total_nodes - out + 1));
+        const first_output: usize = @intCast(total_nodes - out + 1);
 
         // init dummy trait (used in future expansion of the system)
         var new_trait = try Trait.init(allocator, num_trait_params);
@@ -159,22 +377,18 @@ pub const Genome = struct {
         var i: usize = 1;
         while (i <= in) : (i += 1) {
             const new_node = try NNode.initSensor(allocator, @as(i64, @intCast(i)), i == in);
+            errdefer new_node.deinit(allocator);
             new_node.trait = new_trait;
-            nodes.append(allocator, new_node) catch |err| {
-                new_node.deinit(allocator);
-                return err;
-            };
+            try nodes.append(allocator, new_node);
         }
 
         // build hidden nodes (random activation from the registered node activators)
         i = @as(usize, @intCast(in)) + 1;
         while (i <= in + n) : (i += 1) {
             const new_node = try NNode.init(allocator, @as(i64, @intCast(i)), .hidden);
+            errdefer new_node.deinit(allocator);
             new_node.trait = new_trait;
-            nodes.append(allocator, new_node) catch |err| {
-                new_node.deinit(allocator);
-                return err;
-            };
+            try nodes.append(allocator, new_node);
             new_node.activation_type = try opt.randomNodeActivationType(rand);
         }
 
@@ -182,11 +396,9 @@ pub const Genome = struct {
         i = first_output;
         while (i <= total_nodes) : (i += 1) {
             const new_node = try NNode.init(allocator, @as(i64, @intCast(i)), .output);
+            errdefer new_node.deinit(allocator);
             new_node.trait = new_trait;
-            nodes.append(allocator, new_node) catch |err| {
-                new_node.deinit(allocator);
-                return err;
-            };
+            try nodes.append(allocator, new_node);
         }
 
         //
@@ -222,10 +434,7 @@ pub const Genome = struct {
                         flag_recurrent = false;
                     } else {
                         flag_recurrent = true;
-                        if (!recurrent) {
-                            // skip recurrent cxns
-                            create_gene = false;
-                        }
+                        if (!recurrent) create_gene = false; // skip recurrent cxns
                     }
 
                     // add new cxn (gene) to genome
@@ -234,22 +443,15 @@ pub const Genome = struct {
                         i = 0;
                         while (i < nodes.items.len and (in_node == null or out_node == null)) : (i += 1) {
                             const node_id = nodes.items[i].id;
-                            if (node_id == row) {
-                                in_node = nodes.items[i];
-                            }
-                            if (node_id == col) {
-                                out_node = nodes.items[i];
-                            }
+                            if (node_id == row) in_node = nodes.items[i];
+                            if (node_id == col) out_node = nodes.items[i];
                         }
                         // create gene
                         const weight: f64 = @as(f64, @floatFromInt(randSign(i32, rand))) * rand.float(f64);
                         const gene = try Gene.initWithTrait(allocator, new_trait, weight, in_node, out_node, flag_recurrent, @as(i64, @intCast(count)), weight);
-
+                        errdefer gene.deinit(allocator);
                         // add gene to genome
-                        genes.append(allocator, gene) catch |err| {
-                            gene.deinit(allocator);
-                            return err;
-                        };
+                        try genes.append(allocator, gene);
                     }
                 }
                 count += 1; // increment count
@@ -275,7 +477,7 @@ pub const Genome = struct {
         return Genome.init(allocator, new_id, traits, nodes_slice, genes_slice);
     }
 
-    /// Frees all associated memory.
+    /// Frees the Genome's phenotype (if built), genes, nodes, traits and control genes, and the Genome itself.
     pub fn deinit(self: *Genome, allocator: std.mem.Allocator) void {
         self.node_by_id_map.deinit(allocator);
         if (self.phenotype) |phenotype| phenotype.deinit(allocator);
@@ -292,7 +494,8 @@ pub const Genome = struct {
         allocator.destroy(self);
     }
 
-    /// Formats Genome for printing to writer.
+    /// Writes the Genome's nodes, genes and traits, one per line, between `GENOME START` and `GENOME END` lines, for
+    /// printing.
     pub fn format(self: Genome, writer: *std.Io.Writer) std.Io.Writer.Error!void {
         try writer.print("GENOME START\nNodes:\n", .{});
         for (self.nodes) |n| {
@@ -316,8 +519,8 @@ pub const Genome = struct {
         return writer.print("GENOME END", .{});
     }
 
-    /// Returns the count of non-disabled Genes.
-    pub fn extrons(self: *Genome) i64 {
+    /// Returns the number of enabled Genes (the expressed ones).
+    pub fn extrons(self: *const Genome) i64 {
         var total: i64 = 0;
         for (self.genes) |gene| {
             if (gene.is_enabled) total += 1;
@@ -326,58 +529,49 @@ pub const Genome = struct {
     }
 
     /// Tests equality of Genome against another Genome.
-    pub fn isEql(self: *Genome, og: *Genome) !bool {
+    pub fn isEql(self: *const Genome, og: *const Genome) !bool {
         if (self.traits.len != og.traits.len) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.err("traits count mismatch: {d} != {d}", .{ self.traits.len, og.traits.len }, @src());
+            neat_log.debug("traits count mismatch: {d} != {d}", .{ self.traits.len, og.traits.len });
             return GenomeError.GenomeTraitsCountMismatch;
         }
         for (og.traits, 0..) |tr, i| {
             if (!tr.isEql(self.traits[i])) {
-                // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                // logger.err("traits mismatch, expected: {any}, but found: {any}", .{ tr, self.traits[i] }, @src());
+                neat_log.debug("traits mismatch, expected: {any}, but found: {any}", .{ tr, self.traits[i] });
                 return GenomeError.GenomeTraitsMismatch;
             }
         }
         if (self.nodes.len != og.nodes.len) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.err("nodes count mismatch: {d} != {d}", .{ self.nodes.len, og.nodes.len }, @src());
+            neat_log.debug("nodes count mismatch: {d} != {d}", .{ self.nodes.len, og.nodes.len });
             return GenomeError.GenomeNodesCountMismatch;
         }
         for (og.nodes, 0..) |nd, i| {
             if (!nd.isEql(self.nodes[i])) {
-                // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                // logger.err("nodes mismatch, expected: {any}\n, but found: {any}", .{ nd, self.nodes[i] }, @src());
+                neat_log.debug("nodes mismatch, expected: {any}\n, but found: {any}", .{ nd, self.nodes[i] });
                 return GenomeError.GenomeNodesMismatch;
             }
         }
         if (self.genes.len != og.genes.len) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.err("genes count mismatch: {d} != {d}", .{ self.genes.len, og.genes.len }, @src());
+            neat_log.debug("genes count mismatch: {d} != {d}", .{ self.genes.len, og.genes.len });
             return GenomeError.GenomeGenesCountMismatch;
         }
         for (og.genes, 0..) |gen, i| {
             if (!gen.isEql(self.genes[i])) {
-                // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                // logger.err("genes mismatch, expected: {any}\n, but found: {any}", .{ gen, self.nodes[i] }, @src());
+                neat_log.debug("genes mismatch, expected: {any}\n, but found: {any}", .{ gen, self.nodes[i] });
                 return GenomeError.GenomeGenesMismatch;
             }
         }
         if ((self.control_genes == null and og.control_genes != null) or (self.control_genes != null and og.control_genes == null)) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.err("control genes mismatch: {any} != {any}", .{ self.control_genes, og.control_genes }, @src());
+            neat_log.debug("control genes mismatch: {any} != {any}", .{ self.control_genes, og.control_genes });
             return GenomeError.GenomeControlGenesMismatch;
         }
         if (self.control_genes != null and og.control_genes != null) {
             if (self.control_genes.?.len != og.control_genes.?.len) {
-                // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                // logger.err("control genes count mismatch: {d} != {d}", .{ self.control_genes.?.len, og.control_genes.?.len }, @src());
+                neat_log.debug("control genes count mismatch: {d} != {d}", .{ self.control_genes.?.len, og.control_genes.?.len });
                 return GenomeError.GenomeControlGenesCountMismatch;
             }
             for (og.control_genes.?, 0..) |cg, i| {
                 if (!cg.isEql(self.control_genes.?[i])) {
-                    // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                    // logger.err("control genes mismatch, expected: {any}\n, but found: {any}", .{ cg, self.control_genes.?[i] }, @src());
+                    neat_log.debug("control genes mismatch, expected: {any}\n, but found: {any}", .{ cg, self.control_genes.?[i] });
                     return GenomeError.GenomeControlGenesMismatch;
                 }
             }
@@ -387,52 +581,50 @@ pub const Genome = struct {
     }
 
     /// Returns the Id of the final NNode in this Genome.
-    pub fn getLastNodeId(self: *Genome) !i64 {
+    pub fn getLastNodeId(self: *const Genome) !i64 {
         if (self.nodes.len == 0) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.err("Genome has no nodes", .{}, @src());
+            neat_log.debug("Genome has no nodes", .{});
             return GenomeError.GenomeHasNoNodes;
         }
-        var id: i64 = self.nodes[self.nodes.len - 1].id;
-        if (self.control_genes != null) {
-            for (self.control_genes.?) |cg| {
-                if (cg.control_node.id > id) {
-                    id = cg.control_node.id;
-                }
+        var id = self.nodes[self.nodes.len - 1].id;
+        if (self.control_genes) |scg| {
+            for (scg) |cg| {
+                if (cg.control_node.id > id) id = cg.control_node.id;
             }
         }
         return id;
     }
 
-    /// Returns innovation number of last gene in Genome + 1
-    pub fn getNextGeneInnovNum(self: *Genome) !i64 {
+    /// Returns the innovation number after the highest one of the Genome's last gene and last control gene. Returns
+    /// `error.GenomeHasNoGenes` if the Genome has no genes.
+    pub fn getNextGeneInnovNum(self: *const Genome) !i64 {
         var inn_num: i64 = 0;
         if (self.genes.len > 0) {
             inn_num = self.genes[self.genes.len - 1].innovation_num;
         } else {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.err("Genome has no genes", .{}, @src());
+            neat_log.debug("Genome has no genes", .{});
             return GenomeError.GenomeHasNoGenes;
         }
         // check control genes (if any)
         if (self.control_genes != null and self.control_genes.?.len > 0) {
-            const c_inn_num: i64 = self.control_genes.?[self.control_genes.?.len - 1].innovation_num;
-            if (c_inn_num > inn_num) {
-                inn_num = c_inn_num;
-            }
+            const c_inn_num = self.control_genes.?[self.control_genes.?.len - 1].innovation_num;
+            if (c_inn_num > inn_num) inn_num = c_inn_num;
         }
         return inn_num + 1;
     }
 
+    /// Inserts the node into this Genome's nodes, keeping them sorted by id, and maps its id to it.
     pub fn addNode(self: *Genome, allocator: std.mem.Allocator, node: *NNode) !void {
         self.nodes = try nodeInsert(allocator, self.nodes, node);
         try self.mapNodeId(allocator, node);
     }
 
+    /// Inserts each of the nodes into this Genome (see `addNode`).
     pub fn addNodes(self: *Genome, allocator: std.mem.Allocator, nodes: []*NNode) !void {
         for (nodes) |n| try self.addNode(allocator, n);
     }
 
+    /// Maps the node's id to the node, for lookups with `getNodeWithId`.
     pub fn mapNodeId(self: *Genome, allocator: std.mem.Allocator, node: *NNode) !void {
         try self.node_by_id_map.put(allocator, node.id, node);
     }
@@ -440,8 +632,8 @@ pub const Genome = struct {
     /// Returns the complexity of the phenotype (Network) this Genome expresses: the number of nodes plus the
     /// number of links, counting only enabled genes and enabled MIMO control genes (as `genesis` does). Equal to
     /// `Network.complexity()` of the phenotype, but doesn't require the phenotype to be built.
-    pub fn complexity(self: *Genome) usize {
-        var res: usize = self.nodes.len;
+    pub fn complexity(self: *const Genome) usize {
+        var res = self.nodes.len;
         for (self.genes) |g| {
             if (g.is_enabled) res += 1;
         }
@@ -454,46 +646,45 @@ pub const Genome = struct {
     }
 
     /// Returns true if this Genome already includes provided NNode.
-    pub fn hasNode(self: *Genome, node: ?*NNode) !bool {
-        if (node == null) {
-            return false;
-        }
-        const id = try self.getLastNodeId();
-        if (node.?.id > id) {
-            return false;
-        }
-        for (self.nodes) |n| {
-            if (n.id == node.?.id) {
-                return true;
-            }
+    pub fn hasNode(self: *const Genome, node: ?*const NNode) !bool {
+        if (node) |n| {
+            const id = try self.getLastNodeId();
+            if (n.id > id) return false;
+            for (self.nodes) |sn| if (sn.id == n.id) return true;
         }
         return false;
     }
 
     /// Returns true if this Genome already includes provided Gene.
-    pub fn hasGene(self: *Genome, gene: *Gene) !bool {
+    pub fn hasGene(self: *const Genome, gene: *const Gene) !bool {
         const inn = try self.getNextGeneInnovNum();
-        if (gene.innovation_num >= inn) {
-            // gene has innovation num greater than found in this genome;
-            // this means that this gene is not from this genome lineage
-            return false;
-        }
+        // gene has innovation num greater than found in this genome;
+        // this means that this gene is not from this genome lineage
+        if (gene.innovation_num >= inn) return false;
         // find genetically equal link in this genome to the provided gene
         for (self.genes) |g| {
-            if (g.link.isGeneticallyEql(gene.link)) {
-                return true;
-            }
+            if (g.link.isGeneticallyEql(gene.link)) return true;
         }
         return false;
     }
 
     /// Generates a Network phenotype from this Genome with specified Id.
     pub fn genesis(self: *Genome, allocator: std.mem.Allocator, net_id: i64) !*Network {
-        var in_list: std.ArrayList(*NNode) = .empty;
+        // the lists are sized up front, so `toOwnedSlice` hands them over without reallocating
+        var in_count: usize = 0;
+        var out_count: usize = 0;
+        for (self.nodes) |n| {
+            if (n.neuron_type == .input or n.neuron_type == .bias) {
+                in_count += 1;
+            } else if (n.neuron_type == .output) {
+                out_count += 1;
+            }
+        }
+        var in_list: std.ArrayList(*NNode) = try .initCapacity(allocator, in_count);
         errdefer in_list.deinit(allocator);
-        var out_list: std.ArrayList(*NNode) = .empty;
+        var out_list: std.ArrayList(*NNode) = try .initCapacity(allocator, out_count);
         errdefer out_list.deinit(allocator);
-        var all_list: std.ArrayList(*NNode) = .empty;
+        var all_list: std.ArrayList(*NNode) = try .initCapacity(allocator, self.nodes.len);
         errdefer all_list.deinit(allocator);
 
         var new_node: *NNode = undefined;
@@ -501,23 +692,21 @@ pub const Genome = struct {
         for (self.nodes) |n| {
             new_node = try NNode.initCopy(allocator, n, n.trait);
             if (n.neuron_type == .input or n.neuron_type == .bias) {
-                try in_list.append(allocator, new_node);
+                in_list.appendAssumeCapacity(new_node);
             } else if (n.neuron_type == .output) {
-                try out_list.append(allocator, new_node);
+                out_list.appendAssumeCapacity(new_node);
             }
-            try all_list.append(allocator, new_node);
+            all_list.appendAssumeCapacity(new_node);
             n.phenotype_analogue = new_node;
         }
 
         if (self.genes.len == 0) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.err("network built without GENES; the result can be unpredictable", .{}, @src());
+            neat_log.debug("network built without GENES; the result can be unpredictable", .{});
             return GenomeError.NetworkBuiltWithoutGenes;
         }
 
         if (out_list.items.len == 0) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.err("network without OUTPUTS; the result can be unpredictable. Genome: {any}", .{self}, @src());
+            neat_log.debug("network without OUTPUTS; the result can be unpredictable. Genome: {f}", .{self});
             return GenomeError.NetworkMissingOutputs;
         }
 
@@ -575,15 +764,13 @@ pub const Genome = struct {
             new_net = try Network.initModular(allocator, try in_list.toOwnedSlice(allocator), try out_list.toOwnedSlice(allocator), try all_list.toOwnedSlice(allocator), try c_nodes.toOwnedSlice(allocator), net_id);
         }
         // free memory before initializing updated Graph
-        if (self.phenotype != null) {
-            self.phenotype.?.deinit(allocator);
-        }
+        if (self.phenotype) |phenotype| phenotype.deinit(allocator);
         self.phenotype = new_net;
         return new_net;
     }
 
     /// Initializes a new Genome with the specified Id by copying an existing Genome.
-    pub fn duplicate(self: *Genome, allocator: std.mem.Allocator, new_id: i64) !*Genome {
+    pub fn duplicate(self: *const Genome, allocator: std.mem.Allocator, new_id: i64) !*Genome {
         // duplicate the traits
         var traits_dup = try allocator.alloc(*Trait, self.traits.len);
         for (self.traits, 0..) |tr, i| {
@@ -607,21 +794,16 @@ pub const Genome = struct {
             // find nodes connected by gene's link
             const in_node = root.nodeWithId(gn.link.in_node.?.id, nodes_dup);
             if (in_node == null) {
-                // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                // logger.err("incoming node: {d} not found for gene {any}", .{ gn.link.in_node.?.id, gn }, @src());
+                neat_log.debug("incoming node: {d} not found for gene {f}", .{ gn.link.in_node.?.id, gn });
                 return GenomeError.IncomingNodeNotFound;
             }
             const out_node = root.nodeWithId(gn.link.out_node.?.id, nodes_dup);
             if (out_node == null) {
-                // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                // logger.err("outgoing node: {d} not found for gene {any}", .{ gn.link.out_node.?.id, gn }, @src());
+                neat_log.debug("outgoing node: {d} not found for gene {f}", .{ gn.link.out_node.?.id, gn });
                 return GenomeError.OutgoingNodeNotFound;
             }
             // Find the duplicate of trait associated with this gene
-            var assoc_trait = gn.link.trait;
-            if (assoc_trait) |at| {
-                assoc_trait = root.traitWithId(at.id.?, traits_dup);
-            }
+            const assoc_trait = if (gn.link.trait) |t| root.traitWithId(t.id.?, traits_dup) else null;
             genes_dup[i] = try Gene.initCopy(allocator, gn, assoc_trait, in_node, out_node);
         }
 
@@ -635,16 +817,13 @@ pub const Genome = struct {
                 // duplicate control node
                 const control_node: *NNode = cg.control_node;
                 // find duplicate of trait associated w control node
-                var assoc_trait = control_node.trait;
-                if (assoc_trait != null) {
-                    assoc_trait = root.traitWithId(assoc_trait.?.id.?, traits_dup);
-                }
+                const assoc_trait = if (control_node.trait) |at| root.traitWithId(at.id.?, traits_dup) else null;
                 var node_copy = try NNode.initCopy(allocator, control_node, assoc_trait);
                 // add incoming links
                 for (control_node.incoming.items) |l| {
                     const in_node = root.nodeWithId(l.in_node.?.id, nodes_dup);
                     if (in_node == null) {
-                        std.log.debug("incoming node: {d} not found for control node: {d}\n", .{ l.in_node.?.id, control_node.id });
+                        neat_log.debug("incoming node: {d} not found for control node: {d}\n", .{ l.in_node.?.id, control_node.id });
                         return GenomeError.IncomingNodeNotFound;
                     }
                     const new_in_link = try Link.initCopy(allocator, l, in_node.?, node_copy);
@@ -654,7 +833,7 @@ pub const Genome = struct {
                 for (control_node.outgoing.items) |l| {
                     const out_node = root.nodeWithId(l.out_node.?.id, nodes_dup);
                     if (out_node == null) {
-                        std.log.debug("outgoing node: {d} not found for control node: {d}\n", .{ l.out_node.?.id, control_node.id });
+                        neat_log.debug("outgoing node: {d} not found for control node: {d}\n", .{ l.out_node.?.id, control_node.id });
                         return GenomeError.OutgoingNodeNotFound;
                     }
                     const new_out_link = try Link.initCopy(allocator, l, node_copy, out_node.?);
@@ -671,17 +850,17 @@ pub const Genome = struct {
     /// For debugging: A number of tests can be run on a Genome to check its integrity.
     /// Note: Some of these tests do not indicate a bug, but rather are meant to be used
     /// to detect specific system states.
-    pub fn verify(self: *Genome) !bool {
+    pub fn verify(self: *const Genome) !bool {
         if (self.genes.len == 0) {
-            std.log.debug("Genome has no Genes\n", .{});
+            neat_log.debug("Genome has no Genes\n", .{});
             return GenomeError.GenomeHasNoGenes;
         }
         if (self.nodes.len == 0) {
-            std.log.debug("Genome has no Nodes\n", .{});
+            neat_log.debug("Genome has no Nodes\n", .{});
             return GenomeError.GenomeHasNoNodes;
         }
         if (self.traits.len == 0) {
-            std.log.debug("Genome has no Traits\n", .{});
+            neat_log.debug("Genome has no Traits\n", .{});
             return GenomeError.GenomeHasNoTraits;
         }
 
@@ -693,21 +872,17 @@ pub const Genome = struct {
             var out_found = false;
             var i: usize = 0;
             while (i < self.nodes.len and (!input_found or !out_found)) : (i += 1) {
-                if (in_node.id == self.nodes[i].id) {
-                    input_found = true;
-                }
-                if (out_node.id == self.nodes[i].id) {
-                    out_found = true;
-                }
+                if (in_node.id == self.nodes[i].id) input_found = true;
+                if (out_node.id == self.nodes[i].id) out_found = true;
             }
 
             // check results
             if (!input_found) {
-                std.log.debug("missing input node of gene in the genome nodes list\n", .{});
+                neat_log.debug("missing input node of gene in the genome nodes list\n", .{});
                 return GenomeError.GenomeMissingInputNode;
             }
             if (!out_found) {
-                std.log.debug("missing output node of gene in the genome nodes list\n", .{});
+                neat_log.debug("missing output node of gene in the genome nodes list\n", .{});
                 return GenomeError.GenomeMissingOutputNode;
             }
         }
@@ -715,7 +890,7 @@ pub const Genome = struct {
         var last_id: i64 = 0;
         for (self.nodes) |n| {
             if (n.id < last_id) {
-                std.log.debug("nodes out of order in genome\n", .{});
+                neat_log.debug("nodes out of order in genome\n", .{});
                 return GenomeError.GenomeNodesOutOfOrder;
             }
             last_id = n.id;
@@ -725,7 +900,7 @@ pub const Genome = struct {
         for (self.genes) |gn| {
             for (self.genes) |gn2| {
                 if (!std.meta.eql(gn, gn2) and gn.link.isGeneticallyEql(gn2.link)) {
-                    std.log.debug("duplicate genes found: {f} == {f}\n", .{ gn, gn2 });
+                    neat_log.debug("duplicate genes found: {f} == {f}\n", .{ gn, gn2 });
                     return GenomeError.GenomeDuplicateGenes;
                 }
             }
@@ -737,7 +912,7 @@ pub const Genome = struct {
             var disabled = false;
             for (self.genes) |gn| {
                 if (!gn.is_enabled and disabled) {
-                    std.log.debug("two gene disables in a row\n", .{});
+                    neat_log.debug("two gene disables in a row\n", .{});
                     return GenomeError.GenomeConsecutiveGenesDisabled;
                 }
                 disabled = !gn.is_enabled;
@@ -747,91 +922,78 @@ pub const Genome = struct {
         return true;
     }
 
+    /// Inserts `n` into `nodes`, keeping them sorted by id, and returns the grown slice (`nodes` is reallocated with
+    /// `allocator`). A null node is logged and ignored.
     pub fn nodeInsert(allocator: std.mem.Allocator, nodes: []*NNode, n: ?*NNode) ![]*NNode {
         var used_nodes = nodes;
         if (n == null) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.warn("GENOME: attempting to insert NIL node into genome nodes, recovered\n", .{}, @src());
+            neat_log.warn("GENOME: attempting to insert NIL node into genome nodes, recovered\n", .{});
             return used_nodes;
         }
         var idx: usize = used_nodes.len;
         // quick insert @ beginning or end
         if (idx == 0 or n.?.id >= used_nodes[idx - 1].id) {
-            if (allocator.resize(used_nodes, idx + 1)) {
-                used_nodes.len = idx + 1;
-                // append last
-                used_nodes[used_nodes.len - 1] = n.?;
-                return used_nodes;
-            }
-            var tmp_nodes: std.ArrayList(*NNode) = .fromOwnedSlice(used_nodes);
-            try tmp_nodes.append(allocator, n.?);
-            return tmp_nodes.toOwnedSlice(allocator);
+            // quick insert at the end
         } else if (n.?.id <= used_nodes[0].id) {
             // insert first
             idx = 0;
-        }
-        // find split idx
-        var i: usize = idx;
-        while (i > 0) {
-            i -= 1;
-            if (n.?.id == used_nodes[i].id) {
-                idx = i;
-                break;
-            } else if (n.?.id > used_nodes[i].id) {
-                idx = i + 1; // previous
-                break;
+        } else {
+            // find split idx
+            var i: usize = idx;
+            while (i > 0) {
+                i -= 1;
+                if (n.?.id == used_nodes[i].id) {
+                    idx = i;
+                    break;
+                } else if (n.?.id > used_nodes[i].id) {
+                    idx = i + 1; // previous
+                    break;
+                }
             }
         }
-        var new_nodes: std.ArrayList(*NNode) = .empty;
-        try new_nodes.appendSlice(allocator, used_nodes[0..idx]);
-        try new_nodes.append(allocator, n.?);
-        try new_nodes.appendSlice(allocator, used_nodes[idx..]);
-        allocator.free(used_nodes);
-        return new_nodes.toOwnedSlice(allocator);
+        // grow the slice in place when the allocator can, then shift the tail up to make room
+        const old_len = used_nodes.len;
+        used_nodes = try allocator.realloc(used_nodes, old_len + 1);
+        std.mem.copyBackwards(*NNode, used_nodes[idx + 1 ..], used_nodes[idx..old_len]);
+        used_nodes[idx] = n.?;
+        return used_nodes;
     }
 
+    /// Inserts `g` into `genes`, keeping them sorted by innovation number, and returns the grown slice (`genes` is
+    /// reallocated with `allocator`). A null gene is logged and ignored.
     pub fn geneInsert(allocator: std.mem.Allocator, genes: []*Gene, g: ?*Gene) ![]*Gene {
         var used_genes = genes;
         if (g == null) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.warn("GENOME: attempting to insert null Gene into genome Genes, recovered\n", .{}, @src());
+            neat_log.warn("GENOME: attempting to insert null Gene into genome Genes, recovered\n", .{});
             return used_genes;
         }
-        var idx: usize = used_genes.len;
+        var idx = used_genes.len;
         // quick insert @ beginning or end
         if (idx == 0 or g.?.innovation_num >= used_genes[idx - 1].innovation_num) {
-            if (allocator.resize(used_genes, idx + 1)) {
-                used_genes.len = idx + 1;
-                // append last
-                used_genes[used_genes.len - 1] = g.?;
-                return used_genes;
-            }
-            var tmp_genes: std.ArrayList(*Gene) = .fromOwnedSlice(used_genes);
-            try tmp_genes.append(allocator, g.?);
-            return tmp_genes.toOwnedSlice(allocator);
+            // quick insert at the end
         } else if (g.?.innovation_num <= used_genes[0].innovation_num) {
             // insert first
             idx = 0;
-        }
-        // find split idx
-        var i: usize = idx;
-        while (i > 0) {
-            i -= 1;
-            if (g.?.innovation_num == used_genes[i].innovation_num) {
-                idx = i;
-                break;
-            } else if (g.?.innovation_num > used_genes[i].innovation_num) {
-                idx = i + 1; // previous
-                break;
+        } else {
+            // find split idx
+            var i = idx;
+            while (i > 0) {
+                i -= 1;
+                if (g.?.innovation_num == used_genes[i].innovation_num) {
+                    idx = i;
+                    break;
+                } else if (g.?.innovation_num > used_genes[i].innovation_num) {
+                    idx = i + 1; // previous
+                    break;
+                }
             }
         }
-
-        var new_genes: std.ArrayList(*Gene) = .empty;
-        try new_genes.appendSlice(allocator, used_genes[0..idx]);
-        try new_genes.append(allocator, g.?);
-        try new_genes.appendSlice(allocator, used_genes[idx..]);
-        allocator.free(used_genes);
-        return new_genes.toOwnedSlice(allocator);
+        // grow the slice in place when the allocator can, then shift the tail up to make room
+        const old_len = used_genes.len;
+        used_genes = try allocator.realloc(used_genes, old_len + 1);
+        std.mem.copyBackwards(*Gene, used_genes[idx + 1 ..], used_genes[idx..old_len]);
+        used_genes[idx] = g.?;
+        return used_genes;
     }
 
     /// This function gives a measure of compatibility between two Genomes by computing a linear combination of three
@@ -842,11 +1004,25 @@ pub const Genome = struct {
     /// The bigger returned value the less compatible the genomes.
     ///
     /// Fully compatible genomes has 0.0 returned.
-    pub fn compatability(self: *Genome, og: *Genome, opt: *Options) f64 {
+    pub fn compatability(self: *const Genome, og: *const Genome, opt: *const Options) f64 {
         return switch (opt.gen_compat_method) {
             .linear => self.compatLinear(og, opt),
             .fast => self.compatFast(og, opt),
         };
+    }
+
+    /// Returns the compatibility of this Genome with `og` (see `compatability`) if it is less than `bound`, else null.
+    /// When the compatibility coefficients are all non-negative, the computation stops as soon as the running total
+    /// reaches `bound`, since the rest of the terms can only add to it; the value returned is otherwise the same as
+    /// `compatability` returns. Used by `Population.speciate`, where only values below the threshold matter.
+    pub fn compatabilityBelow(self: *const Genome, og: *const Genome, opt: *const Options, bound: f64) ?f64 {
+        // `!(x >= 0)` is also true for NaN coefficients, which disable the early exit
+        const can_stop_early = !(!(opt.disjoint_coeff >= 0) or !(opt.excess_coeff >= 0) or !(opt.mut_diff_coeff >= 0));
+        const compat = if (can_stop_early) switch (opt.gen_compat_method) {
+            .linear => self.compatLinearImpl(og, opt, true, bound),
+            .fast => self.compatFastImpl(og, opt, true, bound),
+        } else self.compatability(og, opt);
+        return if (compat < bound) compat else null;
     }
 
     /// The compatibility checking method with linear performance depending on the size of the lognest genome in comparison.
@@ -855,11 +1031,17 @@ pub const Genome = struct {
     /// where: pdg - PERCENT DISJOINT GENES, peg - PERCENT EXCESS GENES, and mdmg - MUTATIONAL DIFFERENCE WITHIN MATCHING GENES
     ///
     /// Fully compatible genomes has 0.0 returned.
-    pub fn compatLinear(self: *Genome, og: *Genome, opt: *Options) f64 {
-        var num_disjoint: f64 = 0.0;
-        var num_excess: f64 = 0.0;
-        var mut_diff_total: f64 = 0.0;
-        var num_matching: f64 = 0.0;
+    pub fn compatLinear(self: *const Genome, og: *const Genome, opt: *const Options) f64 {
+        return self.compatLinearImpl(og, opt, false, 0);
+    }
+
+    /// `compatLinear`; when `bounded`, returns early with a partial total once it reaches `bound` (only valid for
+    /// non-negative coefficients, see `compatabilityBelow`).
+    fn compatLinearImpl(self: *const Genome, og: *const Genome, opt: *const Options, comptime bounded: bool, bound: f64) f64 {
+        var num_disjoint: f64 = 0;
+        var num_excess: f64 = 0;
+        var mut_diff_total: f64 = 0;
+        var num_matching: f64 = 0;
         const size_1 = self.genes.len;
         const size_2 = og.genes.len;
         var max_genome_size = size_2;
@@ -873,10 +1055,10 @@ pub const Genome = struct {
         var i_2: usize = 0;
         while (i < max_genome_size) : (i += 1) {
             if (i_1 >= size_1) {
-                num_excess += 1.0;
+                num_excess += 1;
                 i_2 += 1;
             } else if (i_2 >= size_2) {
-                num_excess += 1.0;
+                num_excess += 1;
                 i_1 += 1;
             } else {
                 gene_1 = self.genes[i_1];
@@ -885,18 +1067,23 @@ pub const Genome = struct {
                 const p2_innov = gene_2.innovation_num;
 
                 if (p1_innov == p2_innov) {
-                    num_matching += 1.0;
+                    num_matching += 1;
                     const mut_diff = @abs(gene_1.mutation_num - gene_2.mutation_num);
                     mut_diff_total += mut_diff;
                     i_1 += 1;
                     i_2 += 1;
                 } else if (p1_innov < p2_innov) {
                     i_1 += 1;
-                    num_disjoint += 1.0;
+                    num_disjoint += 1;
                 } else if (p2_innov < p1_innov) {
                     i_2 += 1;
-                    num_disjoint += 1.0;
+                    num_disjoint += 1;
                 }
+            }
+            if (bounded) {
+                // the final value adds the (non-negative) mutation difference term to this partial sum
+                const partial = opt.disjoint_coeff * num_disjoint + opt.excess_coeff * num_excess;
+                if (partial >= bound) return partial;
             }
         }
         const comp = opt.disjoint_coeff * num_disjoint + opt.excess_coeff * num_excess + opt.mut_diff_coeff * (mut_diff_total / num_matching);
@@ -920,7 +1107,13 @@ pub const Genome = struct {
     /// where: pdg - PERCENT DISJOINT GENES, peg - PERCENT EXCESS GENES, and mdmg - MUTATIONAL DIFFERENCE WITHIN MATCHING GENES
     ///
     /// Fully compatible genomes has 0.0 returned.
-    pub fn compatFast(self: *Genome, og: *Genome, opt: *Options) f64 {
+    pub fn compatFast(self: *const Genome, og: *const Genome, opt: *const Options) f64 {
+        return self.compatFastImpl(og, opt, false, 0);
+    }
+
+    /// `compatFast`; when `bounded`, returns early with a partial total once it reaches `bound` (only valid for
+    /// non-negative coefficients, see `compatabilityBelow`).
+    fn compatFastImpl(self: *const Genome, og: *const Genome, opt: *const Options, comptime bounded: bool, bound: f64) f64 {
         const list1_count = self.genes.len;
         const list2_count = og.genes.len;
         // test edge cases
@@ -939,12 +1132,12 @@ pub const Genome = struct {
 
         var excess_genes_switch: usize = 0;
         var num_matching: usize = 0;
-        var compat: f64 = 0.0;
-        var mut_diff: f64 = 0.0;
+        var compat: f64 = 0;
+        var mut_diff: f64 = 0;
         var list1_idx = @as(i64, @intCast(list1_count)) - 1;
         var list2_idx = @as(i64, @intCast(list2_count)) - 1;
-        var gene_1: *Gene = self.genes[@intCast(list1_idx)];
-        var gene_2: *Gene = og.genes[@intCast(list2_idx)];
+        var gene_1 = self.genes[@intCast(list1_idx)];
+        var gene_2 = og.genes[@intCast(list2_idx)];
         while (true) {
             if (gene_2.innovation_num > gene_1.innovation_num) {
                 // most common test cases @ top for perf
@@ -998,6 +1191,9 @@ pub const Genome = struct {
                 list1_idx -= 1;
             }
 
+            // the rest of the terms are non-negative, so the total can't drop below `bound` again
+            if (bounded and compat >= bound) return compat;
+
             // check if reached end of either list
             if (list1_idx < 0) {
                 // all remaining list2 genes are disjoint
@@ -1012,9 +1208,7 @@ pub const Genome = struct {
             gene_1 = self.genes[@intCast(list1_idx)];
             gene_2 = og.genes[@intCast(list2_idx)];
         }
-        if (num_matching > 0) {
-            compat += mut_diff * opt.mut_diff_coeff / @as(f64, @floatFromInt(num_matching));
-        }
+        if (num_matching > 0) compat += mut_diff * opt.mut_diff_coeff / @as(f64, @floatFromInt(num_matching));
         return compat;
     }
 
@@ -1028,10 +1222,9 @@ pub const Genome = struct {
     ///.    (2) you don't need a priori knowledge of the important features of the domain.
     ///
     /// If all sensors already connected than do nothing.
-    pub fn mutateConnectSensors(self: *Genome, allocator: std.mem.Allocator, io: std.Io, rand: std.Random, innovations: *Population, _: *Options) !bool {
+    pub fn mutateConnectSensors(self: *Genome, allocator: std.mem.Allocator, io: std.Io, rand: std.Random, innovations: *Population, _: *const Options) !bool {
         if (self.genes.len == 0) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.debug("GENOME ID: {d} ---- mutateConnectSensors FAILED; Genome has no Genes!", .{self.id}, @src());
+            neat_log.debug("GENOME ID: {d} ---- mutateConnectSensors FAILED; Genome has no Genes!", .{self.id});
             return false;
         }
 
@@ -1040,13 +1233,10 @@ pub const Genome = struct {
         defer sensors.deinit(allocator);
         var outputs: std.ArrayList(*NNode) = .empty;
         defer outputs.deinit(allocator);
-        for (self.nodes) |n| {
-            if (n.isSensor()) {
-                try sensors.append(allocator, n);
-            } else {
-                try outputs.append(allocator, n);
-            }
-        }
+        for (self.nodes) |n| switch (n.isSensor()) {
+            true => try sensors.append(allocator, n),
+            false => try outputs.append(allocator, n),
+        };
 
         // find sensors not connected (if any)
         var disconnected_sensors: std.ArrayList(*NNode) = .empty;
@@ -1060,16 +1250,13 @@ pub const Genome = struct {
                     break;
                 }
             }
-            if (!connected) {
-                // store disconnected sensor
-                try disconnected_sensors.append(allocator, sensor);
-            }
+            // store disconnected sensor
+            if (!connected) try disconnected_sensors.append(allocator, sensor);
         }
 
         // if all sensors are connected - stop
         if (disconnected_sensors.items.len == 0) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.debug("GENOME ID: {d} ---- mutateConnectSensors FAILED; all sensors are connected!", .{self.id}, @src());
+            neat_log.debug("GENOME ID: {d} ---- mutateConnectSensors FAILED; all sensors are connected!", .{self.id});
             return false;
         }
 
@@ -1105,7 +1292,7 @@ pub const Genome = struct {
                     // choose a random trait
                     const trait_num = rand.uintLessThan(usize, self.traits.len);
                     // choose the new weight
-                    const new_weight = @as(f64, @floatFromInt(randSign(i32, rand))) * rand.float(f64) * 10.0;
+                    const new_weight = @as(f64, @floatFromInt(randSign(i32, rand))) * rand.float(f64) * 10;
                     // read next innovation id
                     const next_innov_id = innovations.getNextInnovationNumber();
 
@@ -1116,15 +1303,14 @@ pub const Genome = struct {
                     const new_innovation = try Innovation.initForLink(allocator, sensor.id, output.id, next_innov_id, new_weight, trait_num);
                     try innovations.storeInnovation(allocator, io, new_innovation);
                 } else if (gene != null and try self.hasGene(gene.?)) {
-                    // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                    // logger.info("GENOME: Connect sensors innovation found [{any}] in the same genome [{d}] for gene: {any}\n{any}", .{ innovation_found, self.id, gene, self }, @src());
+                    neat_log.info("GENOME: Connect sensors innovation found [{any}] in the same genome [{d}] for gene: {f}\n{f}", .{ innovation_found, self.id, gene.?, self });
                     gene.?.deinit(allocator);
                     return false;
                 }
 
                 // add the new Gene to the Genome
-                if (gene != null) {
-                    self.genes = try geneInsert(allocator, self.genes, gene.?);
+                if (gene) |g| {
+                    self.genes = try geneInsert(allocator, self.genes, g);
                     link_added = true;
                 }
             }
@@ -1132,22 +1318,21 @@ pub const Genome = struct {
         return link_added;
     }
 
-    pub fn mutateAddLink(self: *Genome, allocator: std.mem.Allocator, io: std.Io, rand: std.Random, innovations: *Population, opt: *Options, generation: usize) !bool {
+    /// Mutates this Genome by adding a link between two nodes that aren't linked yet (a recurrent one with probability
+    /// `recur_only_prob`). The innovation is looked up in, or added to, the innovations of the current generation.
+    /// Returns whether a link was added.
+    pub fn mutateAddLink(self: *Genome, allocator: std.mem.Allocator, io: std.Io, rand: std.Random, innovations: *Population, opt: *const Options, generation: usize) !bool {
         const nodes_len = self.nodes.len;
         if (self.phenotype == null) {
-            // build the phenotype (Network) on demand, using the generation as the network id (as goNEAT does)
+            // build the phenotype (Network) on demand, using the generation as the network id
             _ = try self.genesis(allocator, @as(i64, @intCast(generation)));
         } else if (nodes_len == 0) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.debug("GENOME ID: {d} ---- mutate add link FAILED; cannot add link to Genome missing nodes (NNode)!", .{self.id}, @src());
+            neat_log.debug("GENOME ID: {d} ---- mutate add link FAILED; cannot add link to Genome missing nodes (NNode)!", .{self.id});
             return GenomeError.GenomeHasNoNodes;
         }
 
         // decide whether to make link recurrent
-        var do_recur = false;
-        if (rand.float(f64) < opt.recur_only_prob) {
-            do_recur = true;
-        }
+        const do_recur = if (rand.float(f64) < opt.recur_only_prob) true else false;
 
         // find first non-sensor so the `to-node` won't look at sensors as destination
         var first_non_sensor: usize = 0;
@@ -1168,10 +1353,7 @@ pub const Genome = struct {
             if (do_recur) {
                 // 50% of prob to decide create a recurrent link (node X to node X)
                 // 50% of a normal link (node X to node Y)
-                var loop_recur = false;
-                if (rand.float(f64) > 0.5) {
-                    loop_recur = true;
-                }
+                const loop_recur = if (rand.float(f64) > 0.5) true else false;
                 if (loop_recur) {
                     node_num1 = first_non_sensor + rand.uintLessThan(usize, nodes_len - first_non_sensor); // only non-sensors
                     node_num2 = node_num1;
@@ -1211,8 +1393,7 @@ pub const Genome = struct {
                 var count: i64 = 0;
                 const recur_flag = self.phenotype.?.isRecurrent(node1.?.phenotype_analogue, node2.?.phenotype_analogue, &count, thresh);
                 if (count > thresh) {
-                    // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                    // logger.debug("GENOME: LOOP DETECTED DURING A RECURRENCY CHECK -> node in: {any} <-> node out: {any}", .{ node1.?.phenotype_analogue, node2.?.phenotype_analogue }, @src());
+                    neat_log.debug("GENOME: LOOP DETECTED DURING A RECURRENCY CHECK -> node in: {f} <-> node out: {f}", .{ node1.?.phenotype_analogue, node2.?.phenotype_analogue });
                 }
 
                 // Make sure it finds the right kind of link (recurrent or not)
@@ -1248,7 +1429,7 @@ pub const Genome = struct {
             // innovation is totally novel
             if (!innovation_found) {
                 // choose random trait
-                const trait_num: usize = rand.uintLessThan(usize, self.traits.len);
+                const trait_num = rand.uintLessThan(usize, self.traits.len);
                 // choose new weight
                 const new_weight = @as(f64, @floatFromInt(randSign(i32, rand))) * rand.float(f64) * 10.0;
                 // read next innovation id
@@ -1261,35 +1442,31 @@ pub const Genome = struct {
                 const innovation = try Innovation.initForRecurrentLink(allocator, node1.?.id, node2.?.id, next_innov_id, new_weight, trait_num, do_recur);
                 try innovations.storeInnovation(allocator, io, innovation);
             } else if (gene != null and try self.hasGene(gene.?)) {
-                // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                // logger.info("GENOME: Mutate add link innovation found [{any}] in the same genome [{d}] for gene: {any}\n{any}\n", .{ innovation_found, self.id, gene.?, self }, @src());
+                neat_log.info("GENOME: Mutate add link innovation found [{any}] in the same genome [{d}] for gene: {f}\n{f}\n", .{ innovation_found, self.id, gene.?, self });
                 gene.?.deinit(allocator);
                 return false;
             }
 
             // sanity check
             if (gene != null and gene.?.link.in_node.?.id == gene.?.link.out_node.?.id and !do_recur) {
-                // TODO (@cryptodeal): Re-enable logger once properly implemented.
-                // logger.warn("Recurent link created when recurency is not enabled: {any}", .{gene}, @src());
-                // logger.err("wrong gene created\n{any}", .{self}, @src());
+                neat_log.warn("Recurent link created when recurency is not enabled: {f}", .{gene.?});
+                neat_log.debug("wrong gene created\n{f}", .{self});
                 gene.?.deinit(allocator);
                 return GenomeError.WrongGeneCreated;
             }
 
             // add the new Gene to Genome
-            if (gene != null) {
-                // modifying Genome's gene list; use Genome's allocator
-                self.genes = try geneInsert(allocator, self.genes, gene);
-            }
+            if (gene) |g| self.genes = try geneInsert(allocator, self.genes, g);
         }
         return found;
     }
 
-    pub fn mutateAddNode(self: *Genome, allocator: std.mem.Allocator, io: std.Io, rand: std.Random, innovations: *Population, opt: *Options) !bool {
+    /// Mutates this Genome by splitting a random enabled link with a new hidden node: the old link is disabled and
+    /// replaced by a link into the node with weight 1 and a link out of it with the old weight. The innovation is
+    /// looked up in, or added to, the innovations of the current generation. Returns whether a node was added.
+    pub fn mutateAddNode(self: *Genome, allocator: std.mem.Allocator, io: std.Io, rand: std.Random, innovations: *Population, opt: *const Options) !bool {
         // it's possible to have network without any link
-        if (self.genes.len == 0) {
-            return false;
-        }
+        if (self.genes.len == 0) return false;
 
         // first, find a random Gene already in Genome
         var found = false;
@@ -1312,16 +1489,13 @@ pub const Genome = struct {
             while (try_count < 20 and !found) {
                 const gene_num = rand.uintLessThan(usize, self.genes.len);
                 gene = self.genes[gene_num];
-                if (gene.?.is_enabled and gene.?.link.in_node.?.neuron_type != .bias) {
-                    found = true;
-                }
+                if (gene.?.is_enabled and gene.?.link.in_node.?.neuron_type != .bias) found = true;
                 try_count += 1;
             }
         }
         if (!found or gene == null) {
             // failed to find appropriate gene
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.debug("GENOME ID: {d} ---- mutate add node FAILED; unable to find appropriate gene!", .{self.id}, @src());
+            neat_log.debug("GENOME ID: {d} ---- mutate add node FAILED; unable to find appropriate gene!", .{self.id});
             return false;
         }
 
@@ -1336,8 +1510,7 @@ pub const Genome = struct {
 
         if (link.in_node == null or link.out_node == null) {
             // anomalous Link found missing In or Out Node
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.debug("GENOME ID: {d} ---- mutate add node FAILED; Anomalous link found with either IN or OUT node not set!", .{self.id}, @src());
+            neat_log.debug("GENOME ID: {d} ---- mutate add node FAILED; Anomalous link found with either IN or OUT node not set!", .{self.id});
             return false;
         }
 
@@ -1410,8 +1583,7 @@ pub const Genome = struct {
             // was selected again (in_node.Id, out_node.Id, gene.InnovationNum). As result the innovation with given
             // parameters will be found and new node will be created with ID which already exists in child genome.
             // If proceed than we will have duplicated Node and genes - so we're skipping this.
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.info("GENOME: Add node innovation found [{any}] in the same genome [{d}] for node [{d}]\n{any}\n", .{ innovation_found, self.id, node.?.id, self }, @src());
+            neat_log.info("GENOME: Add node innovation found [{any}] in the same genome [{d}] for node [{d}]\n{f}\n", .{ innovation_found, self.id, node.?.id, self });
             gene1.?.deinit(allocator);
             gene2.?.deinit(allocator);
             node.?.deinit(allocator);
@@ -1430,22 +1602,21 @@ pub const Genome = struct {
         return false;
     }
 
-    pub fn mutateLinkWeights(self: *Genome, rand: std.Random, power: f64, rate: f64, mutation_type: MutatorType) !bool {
+    /// Mutates the weights of this Genome's links by up to `power`: each one is perturbed (`gaussian`) or, with
+    /// `gold_gaussian`, replaced with a random weight. `rate` scales how many links are mutated. Genes at the tail of
+    /// the Genome, the newest ones, are mutated more often, and occasionally every weight is mutated severely.
+    pub fn mutateLinkWeights(self: *const Genome, rand: std.Random, power: f64, rate: f64, mutation_type: MutatorType) !bool {
         if (self.genes.len == 0) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.err("Genome has no genes", .{}, @src());
+            neat_log.debug("Genome has no genes", .{});
             return GenomeError.GenomeHasNoGenes;
         }
 
         // occassionally, really mix things up
-        var severe = false;
-        if (rand.float(f64) > 0.5) {
-            severe = true;
-        }
+        const severe = if (rand.float(f64) > 0.5) true else false;
 
         // walk through genes, perturbing their link's weights
-        var num: f64 = 0.0;
-        const genes_count: f64 = @as(f64, @floatFromInt(self.genes.len));
+        var num: f64 = 0;
+        const genes_count: f64 = @floatFromInt(self.genes.len);
         const end_part = genes_count * 0.8;
         var gauss_point: f64 = undefined;
         var cold_gauss_point: f64 = undefined;
@@ -1459,12 +1630,12 @@ pub const Genome = struct {
             if (severe) {
                 gauss_point = 0.3;
                 cold_gauss_point = 0.1;
-            } else if (genes_count >= 10.0 and num > end_part) {
+            } else if (genes_count >= 10 and num > end_part) {
                 gauss_point = 0.5; // Mutate by modification % of connections
                 cold_gauss_point = 0.3; // Mutate the rest by replacement % of the time
             } else {
                 // 50% of the time, don't do any cold mutation
-                gauss_point = 1.0 - rate;
+                gauss_point = 1 - rate;
                 if (rand.float(f64) > 0.5) {
                     cold_gauss_point = gauss_point - 0.1;
                 } else {
@@ -1486,15 +1657,15 @@ pub const Genome = struct {
 
             // record the innovation
             gene.mutation_num = gene.link.cxn_weight;
-            num += 1.0;
+            num += 1;
         }
         return true;
     }
 
-    pub fn mutateRandomTrait(self: *Genome, rand: std.Random, ctx: *Options) !bool {
+    /// Mutates the parameters of a random trait of this Genome.
+    pub fn mutateRandomTrait(self: *const Genome, rand: std.Random, ctx: *const Options) !bool {
         if (self.traits.len == 0) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.err("Genome has no traits", .{}, @src());
+            neat_log.debug("Genome has no traits", .{});
             return GenomeError.GenomeHasNoTraits;
         }
 
@@ -1505,10 +1676,10 @@ pub const Genome = struct {
         return true;
     }
 
-    pub fn mutateLinkTrait(self: *Genome, rand: std.Random, times: usize) !bool {
+    /// Assigns a random trait to a random link, `times` times.
+    pub fn mutateLinkTrait(self: *const Genome, rand: std.Random, times: usize) !bool {
         if (self.traits.len == 0 or self.genes.len == 0) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.err("Genome has either no traits or genes", .{}, @src());
+            neat_log.debug("Genome has either no traits or genes", .{});
             return GenomeError.GenomeHasNoTraitsOrGenes;
         }
 
@@ -1526,10 +1697,10 @@ pub const Genome = struct {
         return true;
     }
 
-    pub fn mutateNodeTrait(self: *Genome, rand: std.Random, times: usize) !bool {
+    /// Assigns a random trait to a random node, `times` times.
+    pub fn mutateNodeTrait(self: *const Genome, rand: std.Random, times: usize) !bool {
         if (self.traits.len == 0 or self.nodes.len == 0) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.err("Genome has either no traits or nodes", .{}, @src());
+            neat_log.debug("Genome has either no traits or nodes", .{});
             return GenomeError.GenomeHasNoTraitsOrNodes;
         }
 
@@ -1547,10 +1718,11 @@ pub const Genome = struct {
         return true;
     }
 
-    pub fn mutateToggleEnable(self: *Genome, rand: std.Random, times: usize) !bool {
+    /// Disables a random enabled gene, `times` times, but only when another enabled gene leaves the same input node, so
+    /// that part of the network isn't cut off.
+    pub fn mutateToggleEnable(self: *const Genome, rand: std.Random, times: usize) !bool {
         if (self.genes.len == 0) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.err("Genome has no genes to toggle", .{}, @src());
+            neat_log.debug("Genome has no genes to toggle", .{});
             return GenomeError.GenomeHasNoGenes;
         }
 
@@ -1559,7 +1731,7 @@ pub const Genome = struct {
             // choose random gene
             const gene_num = rand.uintLessThan(usize, self.genes.len);
 
-            var gene = self.genes[gene_num];
+            const gene = self.genes[gene_num];
             if (gene.is_enabled) {
                 // verify that another gene connects out of the in-node
                 // to ensure that section of the network doesn't break
@@ -1575,11 +1747,11 @@ pub const Genome = struct {
         return true;
     }
 
-    /// finds first disabled gene and re-enables it
-    pub fn mutateGeneReenable(self: *Genome) !bool {
+    /// Re-enables the first disabled gene, if any, and returns true. Returns `error.GenomeHasNoGenes` if the Genome has
+    /// no genes.
+    pub fn mutateGeneReenable(self: *const Genome) !bool {
         if (self.genes.len == 0) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.err("Genome has no genes to re-enable", .{}, @src());
+            neat_log.debug("Genome has no genes to re-enable", .{});
             return GenomeError.GenomeHasNoGenes;
         }
         for (self.genes) |gene| {
@@ -1591,7 +1763,9 @@ pub const Genome = struct {
         return true;
     }
 
-    pub fn mutateAllNonstructural(self: *Genome, rand: std.Random, ctx: *Options) !bool {
+    /// Applies each non-structural mutation (traits, link weights, toggling and re-enabling genes) with its probability
+    /// from the options. Returns whether any mutation was made.
+    pub fn mutateAllNonstructural(self: *const Genome, rand: std.Random, ctx: *const Options) !bool {
         var res = false;
 
         if (rand.float(f64) < ctx.mut_random_trait_prob) {
@@ -1626,11 +1800,13 @@ pub const Genome = struct {
         return res;
     }
 
+    /// Mates this Genome with `og` by multipoint crossover: matching genes are inherited from either parent at random,
+    /// and disjoint and excess genes from the fitter parent (by `fitness1` and `fitness2`). Returns the child Genome
+    /// with id `genome_id`.
     pub fn mateMultipoint(self: *Genome, allocator: std.mem.Allocator, rand: std.Random, og: *Genome, genome_id: i64, fitness1: f64, fitness2: f64) !*Genome {
         // verify genomes have same trait count
         if (self.traits.len != og.traits.len) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.err("Genomes has different traits count, {d} != {d}", .{ self.traits.len, og.traits.len }, @src());
+            neat_log.debug("Genomes has different traits count, {d} != {d}", .{ self.traits.len, og.traits.len });
             return GenomeError.GenomesHaveDifferentTraitsCount;
         }
 
@@ -1646,10 +1822,7 @@ pub const Genome = struct {
         // ensure all sensors and outputs are included (in case some inputs are disconnected)
         for (og.nodes) |node| {
             if (node.neuron_type == .input or node.neuron_type == .bias or node.neuron_type == .output) {
-                var node_trait_num: usize = 0;
-                if (node.trait != null) {
-                    node_trait_num = @as(usize, @intCast(node.trait.?.id.? - self.traits[0].id.?));
-                }
+                const node_trait_num: usize = if (node.trait) |t| @intCast(t.id.? - self.traits[0].id.?) else 0;
 
                 // create a new node off of the sensor or output
                 const o_node = try NNode.initCopy(allocator, node, new_traits[node_trait_num]);
@@ -1661,10 +1834,7 @@ pub const Genome = struct {
         }
 
         // determine which genome is better
-        var p1_better = false;
-        if (fitness1 > fitness2 or (fitness1 == fitness2 and self.genes.len < og.genes.len)) {
-            p1_better = true;
-        }
+        const p1_better = if (fitness1 > fitness2 or (fitness1 == fitness2 and self.genes.len < og.genes.len)) true else false;
 
         // iterate through genes of both parents
         var i_1: usize = 0;
@@ -1680,15 +1850,11 @@ pub const Genome = struct {
             if (i_1 >= size1) {
                 chosen_gene = og.genes[i_2];
                 i_2 += 1;
-                if (p1_better) {
-                    skip = true; // skip excess from the worse genome
-                }
+                if (p1_better) skip = true; // skip excess from the worse genome
             } else if (i_2 >= size2) {
                 chosen_gene = self.genes[i_1];
                 i_1 += 1;
-                if (!p1_better) {
-                    skip = true; // skip excess from the worse genome
-                }
+                if (!p1_better) skip = true; // skip excess from the worse genome
             } else {
                 const p1_gene = self.genes[i_1];
                 const p2_gene = og.genes[i_2];
@@ -1698,30 +1864,19 @@ pub const Genome = struct {
                 const p2_innov = p2_gene.innovation_num;
 
                 if (p1_innov == p2_innov) {
-                    if (rand.float(f64) < 0.5) {
-                        chosen_gene = p1_gene;
-                    } else {
-                        chosen_gene = p2_gene;
-                    }
-
+                    chosen_gene = if (rand.float(f64) < 0.5) p1_gene else p2_gene;
                     // if one is disabled, the corresponding gene in the offspring will likely be disabled
-                    if (!p1_gene.is_enabled or !p2_gene.is_enabled and rand.float(f64) < 0.75) {
-                        disable = true;
-                    }
+                    if (!p1_gene.is_enabled or !p2_gene.is_enabled and rand.float(f64) < 0.75) disable = true;
                     i_1 += 1;
                     i_2 += 1;
                 } else if (p1_innov < p2_innov) {
                     chosen_gene = p1_gene;
                     i_1 += 1;
-                    if (!p1_better) {
-                        skip = true; // skip disjoint from the worse genome
-                    }
+                    if (!p1_better) skip = true; // skip disjoint from the worse genome
                 } else {
                     chosen_gene = p2_gene;
                     i_2 += 1;
-                    if (p1_better) {
-                        skip = true; // skip disjoint from the worse genome
-                    }
+                    if (p1_better) skip = true; // skip disjoint from the worse genome
                 }
             }
 
@@ -1757,10 +1912,7 @@ pub const Genome = struct {
                 if (new_in_node == null) {
                     // node doesn't exist in new Genome, add it's normalized trait
                     // num for new NNode
-                    var in_node_trait_num: usize = 0;
-                    if (in_node.trait != null) {
-                        in_node_trait_num = @as(usize, @intCast(in_node.trait.?.id.? - self.traits[0].id.?));
-                    }
+                    const in_node_trait_num: usize = if (in_node.trait) |t| @intCast(t.id.? - self.traits[0].id.?) else 0;
                     new_in_node = try NNode.initCopy(allocator, in_node, new_traits[in_node_trait_num]);
                     new_nodes = try nodeInsert(allocator, new_nodes, new_in_node);
                     try child_nodes_map.put(allocator, new_in_node.?.id, new_in_node.?);
@@ -1778,26 +1930,17 @@ pub const Genome = struct {
                 if (new_out_node == null) {
                     // node doesn't exist in new Genome, add it's normalized trait
                     // num for new NNode
-                    var out_node_trait_num: usize = 0;
-                    if (out_node.trait != null) {
-                        out_node_trait_num = @as(usize, @intCast(out_node.trait.?.id.? - self.traits[0].id.?));
-                    }
+                    const out_node_trait_num: usize = if (out_node.trait) |t| @intCast(t.id.? - self.traits[0].id.?) else 0;
                     new_out_node = try NNode.initCopy(allocator, out_node, new_traits[out_node_trait_num]);
                     new_nodes = try nodeInsert(allocator, new_nodes, new_out_node);
                     try child_nodes_map.put(allocator, new_out_node.?.id, new_out_node.?);
                 }
 
+                // The subtracted number normalizes depending on whether traits start counting at 1 or 0
+                const gene_trait_num: usize = if (chosen_gene.link.trait) |t| @intCast(t.id.? - self.traits[0].id.?) else 0;
                 // add the gene
-                var gene_trait_num: usize = 0;
-                if (chosen_gene.link.trait != null) {
-                    // The subtracted number normalizes depending on whether traits start counting at 1 or 0
-                    gene_trait_num = @as(usize, @intCast(chosen_gene.link.trait.?.id.? - self.traits[0].id.?));
-                }
-
                 var gene = try Gene.initCopy(allocator, chosen_gene, new_traits[gene_trait_num], new_in_node, new_out_node);
-                if (disable) {
-                    gene.is_enabled = false;
-                }
+                if (disable) gene.is_enabled = false;
                 new_genes = try geneInsert(allocator, new_genes, gene);
             } // end skip
         } // end for
@@ -1821,11 +1964,12 @@ pub const Genome = struct {
         return Genome.init(allocator, genome_id, new_traits, new_nodes, new_genes);
     }
 
+    /// Mates this Genome with `og` like `mateMultipoint`, except that matching genes are averaged into a new gene
+    /// instead of being picked from one parent. Returns the child Genome with id `genome_id`.
     pub fn mateMultipointAvg(self: *Genome, allocator: std.mem.Allocator, rand: std.Random, og: *Genome, genome_id: i64, fitness1: f64, fitness2: f64) !*Genome {
         // verify both Genomes have same number of traits
         if (self.traits.len != og.traits.len) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.err("Genomes has different traits count, {d} != {d}", .{ self.traits.len, og.traits.len }, @src());
+            neat_log.debug("Genomes has different traits count, {d} != {d}", .{ self.traits.len, og.traits.len });
             return GenomeError.GenomesHaveDifferentTraitsCount;
         }
 
@@ -1840,10 +1984,7 @@ pub const Genome = struct {
 
         for (og.nodes) |node| {
             if (node.neuron_type == .input or node.neuron_type == .bias or node.neuron_type == .output) {
-                var node_trait_num: usize = 0;
-                if (node.trait != null) {
-                    node_trait_num = @as(usize, @intCast(node.trait.?.id.? - self.traits[0].id.?));
-                }
+                const node_trait_num: usize = if (node.trait) |t| @intCast(t.id.? - self.traits[0].id.?) else 0;
                 // create a new node off the sensor or output
                 const new_node = try NNode.initCopy(allocator, node, new_traits[node_trait_num]);
                 // add the new node
@@ -1855,10 +1996,7 @@ pub const Genome = struct {
         // Determine which genome is better.
         // The worse genome should not be allowed to add extra structural baggage.
         // If they are the same, use the smaller one's disjoint and excess genes only.
-        var p1_better = false; // indicates whether the first genome is better or not
-        if (fitness1 > fitness2 or (fitness1 == fitness2 and self.genes.len < og.genes.len)) {
-            p1_better = true;
-        }
+        const p1_better = if (fitness1 > fitness2 or (fitness1 == fitness2 and self.genes.len < og.genes.len)) true else false; // indicates whether the first genome is better or not
 
         // init avg_gene - this gene is used to hold the avg of the two genes being bred
         var avg_gene = try Gene.initWithTrait(allocator, null, 0.0, null, null, false, 0, 0.0);
@@ -1877,15 +2015,12 @@ pub const Genome = struct {
             if (i_1 >= size1) {
                 chosen_gene = og.genes[i_2];
                 i_2 += 1;
-                if (p1_better) {
-                    skip = true; // skip excess from the worse genome
-                }
+                if (p1_better) skip = true; // skip excess from the worse genome
             } else if (i_2 >= size2) {
                 chosen_gene = self.genes[i_1];
                 i_1 += 1;
-                if (!p1_better) {
-                    skip = true; // skip excess from the worse genome
-                }
+                if (!p1_better) skip = true; // skip excess from the worse genome
+
             } else {
                 const p1_gene = self.genes[i_1];
                 const p2_gene = og.genes[i_2];
@@ -1921,25 +2056,18 @@ pub const Genome = struct {
 
                     avg_gene.innovation_num = p1_innov;
                     avg_gene.mutation_num = (p1_gene.mutation_num + p2_gene.mutation_num) / 2;
-                    if (!p1_gene.is_enabled or !p2_gene.is_enabled and rand.float(f64) < 0.75) {
-                        avg_gene.is_enabled = false;
-                    }
-
+                    if (!p1_gene.is_enabled or !p2_gene.is_enabled and rand.float(f64) < 0.75) avg_gene.is_enabled = false;
                     chosen_gene = avg_gene;
                     i_1 += 1;
                     i_2 += 1;
                 } else if (p1_innov < p2_innov) {
                     chosen_gene = p1_gene;
                     i_1 += 1;
-                    if (!p1_better) {
-                        skip = true; // skip disjoint from the worse genome
-                    }
+                    if (!p1_better) skip = true; // skip disjoint from the worse genome
                 } else {
                     chosen_gene = p2_gene;
                     i_2 += 1;
-                    if (p1_better) {
-                        skip = true; // skip disjoint from the worse genome
-                    }
+                    if (p1_better) skip = true; // skip disjoint from the worse genome
                 }
             }
 
@@ -1975,10 +2103,7 @@ pub const Genome = struct {
                 if (new_in_node == null) {
                     // node doesn't exist, so we have to add its normalized trait
                     // number for new NNode
-                    var in_node_trait_num: usize = 0;
-                    if (in_node.trait != null) {
-                        in_node_trait_num = @as(usize, @intCast(in_node.trait.?.id.? - self.traits[0].id.?));
-                    }
+                    const in_node_trait_num: usize = if (in_node.trait) |t| @intCast(t.id.? - self.traits[0].id.?) else 0;
                     new_in_node = try NNode.initCopy(allocator, in_node, new_traits[in_node_trait_num]);
                     new_nodes = try nodeInsert(allocator, new_nodes, new_in_node);
                     try child_nodes_map.put(allocator, new_in_node.?.id, new_in_node.?);
@@ -1996,21 +2121,15 @@ pub const Genome = struct {
                 if (new_out_node == null) {
                     // node doesn't exist, so we have to add its normalized trait
                     // number for new NNode
-                    var out_node_trait_num: usize = 0;
-                    if (out_node.trait != null) {
-                        out_node_trait_num = @as(usize, @intCast(out_node.trait.?.id.? - self.traits[0].id.?));
-                    }
+                    const out_node_trait_num: usize = if (out_node.trait) |t| @intCast(t.id.? - self.traits[0].id.?) else 0;
                     new_out_node = try NNode.initCopy(allocator, out_node, new_traits[out_node_trait_num]);
                     new_nodes = try nodeInsert(allocator, new_nodes, new_out_node);
                     try child_nodes_map.put(allocator, new_out_node.?.id, new_out_node.?);
                 }
 
+                // the subtracted number normalizes depending on whether traits start counting at 1 or 0
+                const gene_trait_num: usize = if (chosen_gene.link.trait) |t| @intCast(t.id.? - self.traits[0].id.?) else 0;
                 // add the gene
-                var gene_trait_num: usize = 0;
-                if (chosen_gene.link.trait != null) {
-                    // the subtracted number normalizes depending on whether traits start counting at 1 or 0
-                    gene_trait_num = @as(usize, @intCast(chosen_gene.link.trait.?.id.? - self.traits[0].id.?));
-                }
                 const gene = try Gene.initCopy(allocator, chosen_gene, new_traits[gene_trait_num], new_in_node, new_out_node);
                 new_genes = try geneInsert(allocator, new_genes, gene);
             } // end skip
@@ -2034,11 +2153,13 @@ pub const Genome = struct {
         return Genome.init(allocator, genome_id, new_traits, new_nodes, new_genes);
     }
 
+    /// Mates this Genome with `og` by single point crossover: the genes before a random crossing point come from one
+    /// parent and the rest from the other, with the gene at the crossing point averaged. Returns the child Genome with
+    /// id `genome_id`.
     pub fn mateSinglepoint(self: *Genome, allocator: std.mem.Allocator, rand: std.Random, og: *Genome, genome_id: i64) !*Genome {
         // verify both Genomes have same number of traits
         if (self.traits.len != og.traits.len) {
-            // TODO (@cryptodeal): Re-enable logger once properly implemented.
-            // logger.err("Genomes has different traits count, {d} != {d}", .{ self.traits.len, og.traits.len }, @src());
+            neat_log.debug("Genomes has different traits count, {d} != {d}", .{ self.traits.len, og.traits.len });
             return GenomeError.GenomesHaveDifferentTraitsCount;
         }
 
@@ -2054,10 +2175,7 @@ pub const Genome = struct {
         // make sure all sensors and outputs are included (in case some inputs are disconnected)
         for (og.nodes) |node| {
             if (node.neuron_type == .input or node.neuron_type == .bias or node.neuron_type == .output) {
-                var node_trait_num: usize = 0;
-                if (node.trait != null) {
-                    node_trait_num = @as(usize, @intCast(node.trait.?.id.? - self.traits[0].id.?));
-                }
+                const node_trait_num: usize = if (node.trait) |t| @intCast(t.id.? - self.traits[0].id.?) else 0;
                 // create a enw node off the sensor/output
                 const new_node = try NNode.initCopy(allocator, node, new_traits[node_trait_num]);
                 // add the new node
@@ -2124,35 +2242,16 @@ pub const Genome = struct {
                         chosen_gene = p2_gene;
                     } else {
                         // we are at cross_point here - avg genes into `avg_gene`
-                        if (rand.float(f64) > 0.5) {
-                            avg_gene.link.trait = p1_gene.link.trait;
-                        } else {
-                            avg_gene.link.trait = p2_gene.link.trait;
-                        }
+                        avg_gene.link.trait = if (rand.float(f64) > 0.5) p1_gene.link.trait else p2_gene.link.trait;
+
                         // average weights
                         avg_gene.link.cxn_weight = (p1_gene.link.cxn_weight + p2_gene.link.cxn_weight) / 2;
-
-                        if (rand.float(f64) > 0.5) {
-                            avg_gene.link.in_node = p1_gene.link.in_node;
-                        } else {
-                            avg_gene.link.in_node = p2_gene.link.in_node;
-                        }
-                        if (rand.float(f64) > 0.5) {
-                            avg_gene.link.out_node = p1_gene.link.out_node;
-                        } else {
-                            avg_gene.link.out_node = p2_gene.link.out_node;
-                        }
-                        if (rand.float(f64) > 0.5) {
-                            avg_gene.link.is_recurrent = p1_gene.link.is_recurrent;
-                        } else {
-                            avg_gene.link.is_recurrent = p2_gene.link.is_recurrent;
-                        }
-
+                        avg_gene.link.in_node = if (rand.float(f64) > 0.5) p1_gene.link.in_node else p2_gene.link.in_node;
+                        avg_gene.link.out_node = if (rand.float(f64) > 0.5) p1_gene.link.out_node else p2_gene.link.out_node;
+                        avg_gene.link.is_recurrent = if (rand.float(f64) > 0.5) p1_gene.link.is_recurrent else p2_gene.link.is_recurrent;
                         avg_gene.innovation_num = p1_innov;
                         avg_gene.mutation_num = (p1_gene.mutation_num + p2_gene.mutation_num) / 2;
-                        if (!p1_gene.is_enabled or !p2_gene.is_enabled and rand.float(f64) < 0.75) {
-                            avg_gene.is_enabled = false;
-                        }
+                        if (!p1_gene.is_enabled or !p2_gene.is_enabled and rand.float(f64) < 0.75) avg_gene.is_enabled = false;
                         chosen_gene = avg_gene;
                     }
                     i_1 += 1;
@@ -2208,10 +2307,7 @@ pub const Genome = struct {
                 if (new_in_node == null) {
                     // Here we know the node doesn't exist so we have to add it normalized trait
                     // number for new NNode
-                    var in_node_trait_num: usize = 0;
-                    if (in_node.trait != null) {
-                        in_node_trait_num = @as(usize, @intCast(in_node.trait.?.id.? - self.traits[0].id.?));
-                    }
+                    const in_node_trait_num: usize = if (in_node.trait) |t| @intCast(t.id.? - self.traits[0].id.?) else 0;
                     new_in_node = try NNode.initCopy(allocator, in_node, new_traits[in_node_trait_num]);
                     new_nodes = try nodeInsert(allocator, new_nodes, new_in_node);
                     try child_nodes_map.put(allocator, new_in_node.?.id, new_in_node.?);
@@ -2228,20 +2324,14 @@ pub const Genome = struct {
                 if (new_out_node == null) {
                     // Here we know the node doesn't exist so we have to add it normalized trait
                     // number for new NNode
-                    var out_node_trait_num: usize = 0;
-                    if (out_node.trait != null) {
-                        out_node_trait_num = @as(usize, @intCast(out_node.trait.?.id.? - self.traits[0].id.?));
-                    }
+                    const out_node_trait_num: usize = if (out_node.trait) |t| @intCast(t.id.? - self.traits[0].id.?) else 0;
                     new_out_node = try NNode.initCopy(allocator, out_node, new_traits[out_node_trait_num]);
                     new_nodes = try nodeInsert(allocator, new_nodes, new_out_node);
                     try child_nodes_map.put(allocator, new_out_node.?.id, new_out_node.?);
                 }
 
                 // add the gene
-                var gene_trait_num: usize = 0;
-                if (chosen_gene.?.link.trait != null) {
-                    gene_trait_num = @as(usize, @intCast(chosen_gene.?.link.trait.?.id.? - self.traits[0].id.?));
-                }
+                const gene_trait_num: usize = if (chosen_gene.?.link.trait) |t| @intCast(t.id.? - self.traits[0].id.?) else 0;
                 const gene = try Gene.initCopy(allocator, chosen_gene.?, new_traits[gene_trait_num], new_in_node, new_out_node);
                 new_genes = try geneInsert(allocator, new_genes, gene);
             } // end skip
@@ -2270,7 +2360,7 @@ pub const Genome = struct {
     /// re-linked to the child's own nodes, plus copies of any of the module's IO nodes it doesn't have yet.
     /// Returns null if no modules intersect, in which case the child should be a plain (non-modular) Genome.
     /// The returned `nodes` and `modules` (and everything they point to) are owned by the caller.
-    fn mateModules(self: *Genome, allocator: std.mem.Allocator, child_nodes: *std.AutoHashMapUnmanaged(i64, *NNode), og: *Genome, new_traits: []*Trait) !?ModuleMate {
+    fn mateModules(self: *Genome, allocator: std.mem.Allocator, child_nodes: *std.AutoHashMapUnmanaged(i64, *NNode), og: *const Genome, new_traits: []const *Trait) !?ModuleMate {
         // collect the parent modules (not copies) that intersect with the child nodes
         var parent_modules: std.ArrayList(*MIMOControlGene) = .empty;
         defer parent_modules.deinit(allocator);
@@ -2291,10 +2381,8 @@ pub const Genome = struct {
             for (cg.io_nodes) |n| {
                 if (child_nodes.contains(n.id)) continue;
                 const new_node = try NNode.initCopy(allocator, n, self.childTrait(n.trait, new_traits));
-                extra_nodes.append(allocator, new_node) catch |err| {
-                    new_node.deinit(allocator);
-                    return err;
-                };
+                errdefer new_node.deinit(allocator);
+                try extra_nodes.append(allocator, new_node);
                 try child_nodes.put(allocator, new_node.id, new_node);
             }
         }
@@ -2307,10 +2395,8 @@ pub const Genome = struct {
         }
         for (parent_modules.items) |cg| {
             const new_cg = try copyModuleForChild(allocator, cg, child_nodes, self.childTrait(cg.control_node.trait, new_traits));
-            modules.append(allocator, new_cg) catch |err| {
-                new_cg.deinit(allocator);
-                return err;
-            };
+            errdefer new_cg.deinit(allocator);
+            try modules.append(allocator, new_cg);
         }
 
         const nodes = try extra_nodes.toOwnedSlice(allocator);
@@ -2322,16 +2408,16 @@ pub const Genome = struct {
     }
 
     /// Maps a parent's trait to the matching child trait (by trait id offset, as done for nodes in crossover).
-    fn childTrait(self: *Genome, t: ?*Trait, new_traits: []*Trait) ?*Trait {
+    fn childTrait(self: *const Genome, t: ?*const Trait, new_traits: []const *Trait) ?*Trait {
         const tr = t orelse return null;
         if (self.traits.len == 0 or tr.id == null or self.traits[0].id == null) return null;
         const offset = tr.id.? - self.traits[0].id.?;
         if (offset < 0 or offset >= @as(i64, @intCast(new_traits.len))) return null;
-        return new_traits[@as(usize, @intCast(offset))];
+        return new_traits[@intCast(offset)];
     }
 
     /// Copies a MIMO control gene, re-linking its control node to the matching nodes in `child_nodes`.
-    fn copyModuleForChild(allocator: std.mem.Allocator, cg: *MIMOControlGene, child_nodes: *std.AutoHashMapUnmanaged(i64, *NNode), child_trait: ?*Trait) !*MIMOControlGene {
+    fn copyModuleForChild(allocator: std.mem.Allocator, cg: *MIMOControlGene, child_nodes: *const std.AutoHashMapUnmanaged(i64, *NNode), child_trait: ?*Trait) !*MIMOControlGene {
         const control_node = cg.control_node;
         const node_copy = try NNode.initCopy(allocator, control_node, child_trait);
         errdefer {
@@ -2342,30 +2428,27 @@ pub const Genome = struct {
         for (control_node.incoming.items) |l| {
             const in_node = child_nodes.get(l.in_node.?.id) orelse return GenomeError.IncomingNodeNotFound;
             const new_link = try Link.initCopy(allocator, l, in_node, node_copy);
-            node_copy.incoming.append(allocator, new_link) catch |err| {
-                new_link.deinit(allocator);
-                return err;
-            };
+            errdefer new_link.deinit(allocator);
+            try node_copy.incoming.append(allocator, new_link);
         }
         for (control_node.outgoing.items) |l| {
             const out_node = child_nodes.get(l.out_node.?.id) orelse return GenomeError.OutgoingNodeNotFound;
             const new_link = try Link.initCopy(allocator, l, node_copy, out_node);
-            node_copy.outgoing.append(allocator, new_link) catch |err| {
-                new_link.deinit(allocator);
-                return err;
-            };
+            errdefer new_link.deinit(allocator);
+            try node_copy.outgoing.append(allocator, new_link);
         }
         return MIMOControlGene.initCopy(allocator, cg, node_copy);
     }
 
     /// Appends the MIMO control genes whose IO nodes intersect with `nodes` to `out` (no copies are made).
-    fn findModulesIntersection(allocator: std.mem.Allocator, nodes: *std.AutoHashMapUnmanaged(i64, *NNode), genes: []*MIMOControlGene, out: *std.ArrayList(*MIMOControlGene)) !void {
+    fn findModulesIntersection(allocator: std.mem.Allocator, nodes: *std.AutoHashMapUnmanaged(i64, *NNode), genes: []const *MIMOControlGene, out: *std.ArrayList(*MIMOControlGene)) !void {
         for (genes) |cg| {
             if (cg.hasIntersection(nodes)) try out.append(allocator, cg);
         }
     }
 
-    pub fn mateTraits(self: *Genome, allocator: std.mem.Allocator, og: *Genome) ![]*Trait {
+    /// Returns new traits averaging each trait of this Genome with the same trait of `og`. The caller owns them.
+    pub fn mateTraits(self: *const Genome, allocator: std.mem.Allocator, og: *const Genome) ![]*Trait {
         var new_traits = try allocator.alloc(*Trait, self.traits.len);
         errdefer allocator.free(new_traits);
         for (self.traits, 0..) |tr, i| {
@@ -2374,6 +2457,7 @@ pub const Genome = struct {
         return new_traits;
     }
 
+    /// Writes this Genome as a JSON object (used by `std.json`).
     pub fn jsonStringify(self: Genome, jws: anytype) !void {
         try jws.beginObject();
         try jws.objectField("id");
@@ -2392,178 +2476,20 @@ pub const Genome = struct {
         }
         try jws.endObject();
     }
-
-    // TODO (@cryptodeal): rewrite this to work with `std.json`
-    pub fn toJson(self: *Genome, io: std.Io, path: []const u8) !void {
-        var output_file = try getWritableFile(io, path);
-        defer output_file.close(io);
-
-        var buf: [4096]u8 = undefined;
-        var writer = output_file.writer(io, &buf);
-        try std.json.Stringify.value(self, .{}, &writer.interface);
-        try writer.flush();
-    }
-
-    // TODO (@cryptodeal): rewrite this to work with `std.json`
-    pub fn fromJson(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !*Genome {
-        var file = try getReadableFile(io, path);
-        defer file.close(io);
-        var buf: [4096]u8 = undefined;
-        var reader = file.reader(io, &buf);
-        var json_reader = std.json.Reader.init(allocator, &reader.interface);
-        defer json_reader.deinit();
-        const parsed = try std.json.parseFromTokenSource(
-            struct {
-                id: i64,
-                nodes: []NNodeSerialized,
-                traits: []Trait,
-                genes: []GeneSerialized,
-                modules: ?[]MIMOControlGeneSerialized,
-            },
-            allocator,
-            &json_reader,
-            .{},
-        );
-        defer parsed.deinit();
-
-        const traits = try allocator.alloc(*Trait, parsed.value.traits.len);
-        for (parsed.value.traits, 0..) |t, i| {
-            traits[i] = try Trait.fromJson(allocator, t);
-        }
-
-        const nodes = try allocator.alloc(*NNode, parsed.value.nodes.len);
-        for (parsed.value.nodes, 0..) |n, i| {
-            nodes[i] = try NNode.fromJson(allocator, n, traits);
-        }
-
-        const genes = try allocator.alloc(*Gene, parsed.value.genes.len);
-        for (parsed.value.genes, 0..) |g, i| {
-            genes[i] = try Gene.fromJson(allocator, g, traits, nodes);
-        }
-
-        if (parsed.value.modules) |parsed_modules| {
-            const modules = try allocator.alloc(*MIMOControlGene, parsed_modules.len);
-            for (parsed_modules, 0..) |m, i| {
-                modules[i] = try MIMOControlGene.fromJson(allocator, m, traits, nodes);
-            }
-            return Genome.initModular(allocator, parsed.value.id, traits, nodes, genes, modules);
-        } else {
-            return Genome.init(allocator, parsed.value.id, traits, nodes, genes);
-        }
-    }
-
-    pub fn writeToFile(self: *Genome, io: std.Io, path: []const u8) !void {
-        var output_file = try getWritableFile(io, path);
-        defer output_file.close(io);
-
-        var buffer: [4096]u8 = undefined;
-        var writer = output_file.writer(io, &buffer);
-
-        // marks the start of genome encoding written to file
-        try writer.interface.print("genomestart {d}\n", .{self.id});
-
-        // write traits
-        for (self.traits) |tr| {
-            try writer.interface.print("trait {d} ", .{tr.id.?});
-            for (tr.params, 0..) |p, i| {
-                if (i < tr.params.len - 1) {
-                    try writer.interface.print("{d} ", .{p});
-                } else {
-                    try writer.interface.print("{d}\n", .{p});
-                }
-            }
-        }
-
-        // write nodes
-        for (self.nodes) |nd| {
-            _ = try writer.interface.write("node ");
-            var trait_id: i64 = 0;
-            if (nd.trait != null) {
-                trait_id = nd.trait.?.id.?;
-            }
-            const act_str = nd.activation_type.activationNameByType();
-            try writer.interface.print("{d} {d} {d} {d} {s}\n", .{ nd.id, trait_id, @backingInt(nd.nodeType()), @backingInt(nd.neuron_type), act_str });
-        }
-
-        // write genes
-        for (self.genes) |gn| {
-            _ = try writer.interface.write("gene ");
-            const link = gn.link;
-            var trait_id: i64 = 0;
-            if (link.trait != null) {
-                trait_id = link.trait.?.id.?;
-            }
-            const in_node_id = link.in_node.?.id;
-            const out_node_id = link.out_node.?.id;
-            const weight = link.cxn_weight;
-            const recurrent = link.is_recurrent;
-            const innov_num = gn.innovation_num;
-            const mut_num = gn.mutation_num;
-            const enabled = gn.is_enabled;
-            try writer.interface.print("{d} {d} {d} {d} {any} {d} {d} {any}\n", .{ trait_id, in_node_id, out_node_id, weight, recurrent, innov_num, mut_num, enabled });
-        }
-
-        // marks the end of genome encoding written to file
-        try writer.interface.print("genomeend {d}", .{self.id});
-        try writer.flush();
-    }
-
-    pub fn readFromFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !*Genome {
-        const buf = try readFile(allocator, io, path);
-        defer allocator.free(buf);
-        var genome_id: i64 = undefined;
-        var trait_list: std.ArrayList(*Trait) = .empty;
-        var node_list: std.ArrayList(*NNode) = .empty;
-        var gene_list: std.ArrayList(*Gene) = .empty;
-        // like goNEAT's `bufio.ScanLines`, a final line ending doesn't start another (empty) line
-        // and a trailing '\r' is dropped from each line
-        const content = if (std.mem.endsWith(u8, buf, "\n")) buf[0 .. buf.len - 1] else buf;
-        var new_line_iterator = std.mem.splitScalar(u8, content, '\n');
-        while (new_line_iterator.next()) |raw_line| {
-            const line = std.mem.trimEnd(u8, raw_line, "\r");
-            var split = std.mem.splitScalar(u8, line, ' ');
-            const first = split.first();
-            const rest = split.rest();
-            if (split.next() == null) {
-                std.log.debug("line: [{s}] can not be split when reading Genome\n", .{line});
-                return error.MalformedGenomeFile;
-            }
-
-            // parse traits
-            if (std.mem.eql(u8, first, "trait")) {
-                const new_trait = try Trait.readFromFile(allocator, rest);
-                try trait_list.append(allocator, new_trait);
-            }
-
-            // parse nodes
-            if (std.mem.eql(u8, first, "node")) {
-                const new_node = try NNode.readFromFile(allocator, rest, trait_list.items);
-                try node_list.append(allocator, new_node);
-            }
-
-            // parse genes
-            if (std.mem.eql(u8, first, "gene")) {
-                const new_gene = try Gene.readFromFile(allocator, rest, trait_list.items, node_list.items);
-                try gene_list.append(allocator, new_gene);
-            }
-
-            // parse genome id
-            if (std.mem.eql(u8, first, "genomeend")) {
-                genome_id = try std.fmt.parseInt(i64, rest, 10);
-            }
-        }
-        return Genome.init(allocator, genome_id, try trait_list.toOwnedSlice(allocator), try node_list.toOwnedSlice(allocator), try gene_list.toOwnedSlice(allocator));
-    }
 };
 
 /// The modules (and their extra IO nodes) inherited by a child Genome during crossover.
 pub const ModuleMate = struct {
+    /// The IO nodes of the inherited modules that the child doesn't have yet.
     nodes: []*NNode,
+    /// The inherited modules, linked to the child's nodes.
     modules: []*MIMOControlGene,
 };
 
 // test helper funcs
 
+/// Builds the Genome used in tests, with id `id`: 3 traits, 2 inputs, a bias node and an output, linked by 3 genes. The
+/// caller owns it.
 pub fn buildTestGenome(allocator: std.mem.Allocator, id: usize) !*Genome {
     // init traits
     var traits = try allocator.alloc(*Trait, 3);
@@ -2598,6 +2524,7 @@ pub fn buildTestGenome(allocator: std.mem.Allocator, id: usize) !*Genome {
     return Genome.init(allocator, @as(i64, @intCast(id)), traits, nodes, genes);
 }
 
+/// Builds the test Genome (see `buildTestGenome`) with a control gene (module) added. The caller owns it.
 pub fn buildTestModularGenome(allocator: std.mem.Allocator, id: usize) !*Genome {
     var genome = try buildTestGenome(allocator, id);
 
@@ -2652,7 +2579,7 @@ test "Genome initialize random" {
 
     var gnome = try Genome.initRand(allocator, rand, new_id, in, out, n, 5, false, 0.5, &options);
     defer gnome.deinit(allocator);
-    // sensors use the Null activation, hidden nodes a registered activator, genes carry the trait (goNEAT parity)
+    // sensors use the Null activation, hidden nodes a registered activator, genes carry the trait
     for (gnome.nodes) |nd| {
         if (nd.isSensor()) try std.testing.expectEqual(NodeActivationType.null, nd.activation_type);
         if (nd.neuron_type == .hidden) try std.testing.expectEqual(NodeActivationType.sigmoid_steepened, nd.activation_type);
@@ -2670,8 +2597,8 @@ test "Genome genesis" {
     const net_id: i64 = 10;
     var net = try gnome.genesis(allocator, net_id);
     try std.testing.expectEqual(net.id, net_id);
-    try std.testing.expectEqual(@as(usize, @intCast(gnome.nodes.len)), net.nodeCount());
-    try std.testing.expectEqual(@as(usize, @intCast(gnome.genes.len)), net.linkCount());
+    try std.testing.expectEqual(gnome.nodes.len, net.nodeCount());
+    try std.testing.expectEqual(gnome.genes.len, net.linkCount());
 }
 
 test "Genome genesis modular" {
@@ -2701,7 +2628,7 @@ test "Genome duplicate" {
     defer gnome.deinit(allocator);
     var new_genome = try gnome.duplicate(allocator, 2);
     defer new_genome.deinit(allocator);
-    try std.testing.expectEqual(@as(i64, 2), new_genome.id);
+    try std.testing.expectEqual(2, new_genome.id);
     try std.testing.expectEqual(new_genome.nodes.len, gnome.nodes.len);
     try std.testing.expectEqual(new_genome.genes.len, gnome.genes.len);
     try std.testing.expectEqual(new_genome.traits.len, gnome.traits.len);
@@ -2715,7 +2642,7 @@ test "Genome duplicate modular" {
     var new_gnome = try gnome.duplicate(allocator, 2);
     defer new_gnome.deinit(allocator);
 
-    try std.testing.expectEqual(@as(i64, 2), new_gnome.id);
+    try std.testing.expectEqual(2, new_gnome.id);
     try std.testing.expectEqual(gnome.traits.len, new_gnome.traits.len);
     try std.testing.expectEqual(gnome.nodes.len, new_gnome.nodes.len);
     try std.testing.expectEqual(gnome.genes.len, new_gnome.genes.len);
@@ -2749,7 +2676,7 @@ test "Genome verify" {
     defer new_in_node.deinit(allocator);
     var new_out_node = try NNode.init(allocator, 4, .output);
     defer new_out_node.deinit(allocator);
-    const gene = try Gene.init(allocator, 1.0, new_in_node, new_out_node, false, 1, 1.0);
+    const gene = try Gene.init(allocator, 1, new_in_node, new_out_node, false, 1, 1);
     var tmp_genes: std.ArrayList(*Gene) = .fromOwnedSlice(gnome.genes);
     try tmp_genes.append(allocator, gene);
     gnome.genes = try tmp_genes.toOwnedSlice(allocator);
@@ -2763,7 +2690,7 @@ test "Genome verify" {
     defer new_in_node2.deinit(allocator);
     var new_out_node2 = try NNode.init(allocator, 400, .output);
     defer new_out_node2.deinit(allocator);
-    const gene2 = try Gene.init(allocator, 1.0, new_in_node2, new_out_node2, false, 1, 1.0);
+    const gene2 = try Gene.init(allocator, 1, new_in_node2, new_out_node2, false, 1, 1);
     tmp_genes = .fromOwnedSlice(gnome2.genes);
     try tmp_genes.append(allocator, gene2);
     gnome2.genes = try tmp_genes.toOwnedSlice(allocator);
@@ -2782,8 +2709,8 @@ test "Genome verify" {
     var new_out_node4 = try NNode.init(allocator, 1, .output);
     defer new_out_node4.deinit(allocator);
     tmp_genes = .fromOwnedSlice(gnome3.genes);
-    const gene3 = try Gene.init(allocator, 1.0, new_in_node3, new_out_node3, false, 1, 1.0);
-    const gene4 = try Gene.init(allocator, 1.0, new_in_node3, new_out_node3, false, 1, 1.0);
+    const gene3 = try Gene.init(allocator, 1, new_in_node3, new_out_node3, false, 1, 1);
+    const gene4 = try Gene.init(allocator, 1, new_in_node3, new_out_node3, false, 1, 1);
     try tmp_genes.append(allocator, gene3);
     try tmp_genes.append(allocator, gene4);
     gnome3.genes = try tmp_genes.toOwnedSlice(allocator);
@@ -2801,13 +2728,13 @@ test "Genome gene insert" {
     gnome.genes = try tmp_genes.toOwnedSlice(allocator);
     const new_gene2 = try Gene.initConnectionGene(allocator, try Link.initWithTrait(allocator, gnome.traits[2], 5.5, gnome.nodes[2], gnome.nodes[3], false), 4, 0, false);
     gnome.genes = try Genome.geneInsert(allocator, gnome.genes, new_gene2);
-    try std.testing.expectEqual(@as(usize, 5), gnome.genes.len);
+    try std.testing.expectEqual(5, gnome.genes.len);
     for (gnome.genes, 0..) |gn, i| {
         try std.testing.expectEqual(@as(i64, @intCast(i + 1)), gn.innovation_num);
     }
 }
 
-test "Genome compatability linear" {
+test "Genome compatLinear" {
     const allocator: std.mem.Allocator = std.testing.allocator;
     var gnome1 = try buildTestGenome(allocator, 1);
     defer gnome1.deinit(allocator);
@@ -2824,7 +2751,7 @@ test "Genome compatability linear" {
 
     // test fully compatible
     var comp = gnome1.compatability(gnome2, &options);
-    try std.testing.expectEqual(@as(f64, 0), comp);
+    try std.testing.expectEqual(0, comp);
 
     // test incompatible
     var tmp_list: std.ArrayList(*Gene) = .fromOwnedSlice(gnome2.genes); // hacky means to append to slice
@@ -2832,29 +2759,29 @@ test "Genome compatability linear" {
     defer new_in_node.deinit(allocator);
     var new_out_node = try NNode.init(allocator, 1, .output);
     defer new_out_node.deinit(allocator);
-    const new_gene = try Gene.init(allocator, 1.0, new_in_node, new_out_node, false, 10, 1.0);
+    const new_gene = try Gene.init(allocator, 1, new_in_node, new_out_node, false, 10, 1);
     try tmp_list.append(allocator, new_gene);
     gnome2.genes = try tmp_list.toOwnedSlice(allocator);
     comp = gnome1.compatability(gnome2, &options);
-    try std.testing.expectEqual(@as(f64, 0.5), comp);
+    try std.testing.expectEqual(0.5, comp);
 
     tmp_list = .fromOwnedSlice(gnome2.genes);
     var new_in_node1 = try NNode.init(allocator, 1, .input);
     defer new_in_node1.deinit(allocator);
     var new_out_node1 = try NNode.init(allocator, 1, .output);
     defer new_out_node1.deinit(allocator);
-    const new_gene2 = try Gene.init(allocator, 1.0, new_in_node1, new_out_node1, false, 5, 1.0);
+    const new_gene2 = try Gene.init(allocator, 1, new_in_node1, new_out_node1, false, 5, 1);
     try tmp_list.append(allocator, new_gene2);
     gnome2.genes = try tmp_list.toOwnedSlice(allocator);
     comp = gnome1.compatability(gnome2, &options);
-    try std.testing.expectEqual(@as(f64, 1.0), comp);
+    try std.testing.expectEqual(1, comp);
 
-    gnome2.genes[1].mutation_num = 6.0;
+    gnome2.genes[1].mutation_num = 6;
     comp = gnome1.compatability(gnome2, &options);
-    try std.testing.expectEqual(@as(f64, 2.0), comp);
+    try std.testing.expectEqual(2, comp);
 }
 
-test "Genome compatability fast" {
+test "Genome compatFast" {
     const allocator: std.mem.Allocator = std.testing.allocator;
     var gnome1 = try buildTestGenome(allocator, 1);
     defer gnome1.deinit(allocator);
@@ -2871,7 +2798,7 @@ test "Genome compatability fast" {
 
     // test fully compatible
     var comp = gnome1.compatability(gnome2, &options);
-    try std.testing.expectEqual(@as(f64, 0), comp);
+    try std.testing.expectEqual(0, comp);
 
     // test incompatible
     var tmp_list: std.ArrayList(*Gene) = .fromOwnedSlice(gnome2.genes); // hacky means to append to slice
@@ -2879,26 +2806,58 @@ test "Genome compatability fast" {
     defer new_in_node.deinit(allocator);
     var new_out_node = try NNode.init(allocator, 1, .output);
     defer new_out_node.deinit(allocator);
-    const new_gene = try Gene.init(allocator, 1.0, new_in_node, new_out_node, false, 10, 1.0);
+    const new_gene = try Gene.init(allocator, 1, new_in_node, new_out_node, false, 10, 1);
     try tmp_list.append(allocator, new_gene);
     gnome2.genes = try tmp_list.toOwnedSlice(allocator);
     comp = gnome1.compatability(gnome2, &options);
-    try std.testing.expectEqual(@as(f64, 0.5), comp);
+    try std.testing.expectEqual(0.5, comp);
 
     tmp_list = .fromOwnedSlice(gnome2.genes);
     var new_in_node1 = try NNode.init(allocator, 1, .input);
     defer new_in_node1.deinit(allocator);
     var new_out_node1 = try NNode.init(allocator, 1, .output);
     defer new_out_node1.deinit(allocator);
-    const new_gene2 = try Gene.init(allocator, 1.0, new_in_node1, new_out_node1, false, 5, 1.0);
+    const new_gene2 = try Gene.init(allocator, 1, new_in_node1, new_out_node1, false, 5, 1);
     try tmp_list.append(allocator, new_gene2);
     gnome2.genes = try tmp_list.toOwnedSlice(allocator);
     comp = gnome1.compatability(gnome2, &options);
-    try std.testing.expectEqual(@as(f64, 1.0), comp);
+    try std.testing.expectEqual(1, comp);
 
-    gnome2.genes[1].mutation_num = 6.0;
+    gnome2.genes[1].mutation_num = 6;
     comp = gnome1.compatability(gnome2, &options);
-    try std.testing.expectEqual(@as(f64, 2.0), comp);
+    try std.testing.expectEqual(2, comp);
+}
+
+test "Genome compatabilityBelow" {
+    const allocator: std.mem.Allocator = std.testing.allocator;
+    var gnome1 = try buildTestGenome(allocator, 1);
+    defer gnome1.deinit(allocator);
+    var gnome2 = try buildTestGenome(allocator, 2);
+    defer gnome2.deinit(allocator);
+    // make the genomes differ: different mutation numbers and one gene left out of the second
+    gnome2.genes[0].mutation_num += 3;
+    const removed = gnome2.genes[gnome2.genes.len - 1];
+    defer removed.deinit(allocator);
+    gnome2.genes = try allocator.realloc(gnome2.genes, gnome2.genes.len - 1);
+
+    for ([_]GenomeCompatibilityMethod{ .linear, .fast }) |method| {
+        for ([_]f64{ 1, -1 }) |sign| {
+            const options = Options{
+                .disjoint_coeff = 0.5 * sign,
+                .excess_coeff = 0.75,
+                .mut_diff_coeff = 0.5,
+                .gen_compat_method = method,
+            };
+            const full = gnome1.compatability(gnome2, &options);
+            try std.testing.expect(full != 0);
+            // below the bound: the same value as `compatability`
+            try std.testing.expectEqual(full, gnome1.compatabilityBelow(gnome2, &options, full + 0.001));
+            // at or above the bound (early exit or not): null
+            try std.testing.expectEqual(null, gnome1.compatabilityBelow(gnome2, &options, full));
+            try std.testing.expectEqual(null, gnome1.compatabilityBelow(gnome2, &options, 0.1));
+            try std.testing.expectEqual(null, gnome1.compatabilityBelow(gnome2, &options, std.math.nan(f64)));
+        }
+    }
 }
 
 test "Genome compatability duplicate" {
@@ -2916,7 +2875,7 @@ test "Genome compatability duplicate" {
     };
 
     const comp = gnome1.compatability(gnome2, &options);
-    try std.testing.expectEqual(@as(f64, 0), comp);
+    try std.testing.expectEqual(0, comp);
 }
 
 test "Genome mutate add link" {
@@ -2945,15 +2904,15 @@ test "Genome mutate add link" {
     try std.testing.expect(res);
 
     // one gene was added innovNum = 3 + 1
-    try std.testing.expectEqual(@as(i64, 4), pop.next_innov_number.load(.unordered));
-    try std.testing.expectEqual(@as(usize, 1), pop.innovations.items.len);
-    try std.testing.expectEqual(@as(usize, 4), gnome1.genes.len);
+    try std.testing.expectEqual(4, pop.next_innov_number.load(.unordered));
+    try std.testing.expectEqual(1, pop.innovations.items.len);
+    try std.testing.expectEqual(4, gnome1.genes.len);
     var gene = gnome1.genes[3];
-    try std.testing.expectEqual(@as(i64, 4), gene.innovation_num);
+    try std.testing.expectEqual(4, gene.innovation_num);
     try std.testing.expect(gene.link.is_recurrent);
 
     // add more NEURONS
-    options.recur_only_prob = 0.0;
+    options.recur_only_prob = 0;
     var nodes = try allocator.alloc(*NNode, 2);
     defer allocator.free(nodes);
     nodes[0] = try NNode.init(allocator, 5, .hidden);
@@ -2972,12 +2931,12 @@ test "Genome mutate add link" {
     try std.testing.expect(res);
 
     // one gene was added innovNum = 4 + 1
-    try std.testing.expectEqual(@as(i64, 5), pop.next_innov_number.load(.unordered));
-    try std.testing.expectEqual(@as(usize, 2), pop.innovations.items.len);
-    try std.testing.expectEqual(@as(usize, 5), gnome1.genes.len);
+    try std.testing.expectEqual(5, pop.next_innov_number.load(.unordered));
+    try std.testing.expectEqual(2, pop.innovations.items.len);
+    try std.testing.expectEqual(5, gnome1.genes.len);
 
     gene = gnome1.genes[4];
-    try std.testing.expectEqual(@as(i64, 5), gene.innovation_num);
+    try std.testing.expectEqual(5, gene.innovation_num);
     // new gene must not be recurrent, because `options.recur_only_prob = 0.0`
     try std.testing.expect(!gene.link.is_recurrent);
 }
@@ -3019,10 +2978,10 @@ test "Genome mutate connect sensors" {
     _ = try gnome1.genesis(allocator, 1);
     res = try gnome1.mutateConnectSensors(allocator, std.testing.io, rand, pop, &options);
     try std.testing.expect(res); // new_node should be connected now
-    try std.testing.expectEqual(@as(usize, 4), gnome1.genes.len);
-    try std.testing.expectEqual(@as(usize, 1), pop.innovations.items.len);
+    try std.testing.expectEqual(4, gnome1.genes.len);
+    try std.testing.expectEqual(1, pop.innovations.items.len);
     // one gene was added, expecting innovation + 1 (3+1)
-    try std.testing.expectEqual(@as(i64, 4), pop.next_innov_number.load(.unordered));
+    try std.testing.expectEqual(4, pop.next_innov_number.load(.unordered));
 }
 
 test "Genome mutate add node" {
@@ -3054,13 +3013,13 @@ test "Genome mutate add node" {
     try std.testing.expect(res);
 
     // two genes were added, expecting innovation + 2 (3+2)
-    try std.testing.expectEqual(@as(i64, 5), pop.next_innov_number.load(.unordered));
-    try std.testing.expectEqual(@as(usize, 1), pop.innovations.items.len);
-    try std.testing.expectEqual(@as(usize, 5), gnome1.genes.len);
-    try std.testing.expectEqual(@as(usize, 5), gnome1.nodes.len);
+    try std.testing.expectEqual(5, pop.next_innov_number.load(.unordered));
+    try std.testing.expectEqual(1, pop.innovations.items.len);
+    try std.testing.expectEqual(5, gnome1.genes.len);
+    try std.testing.expectEqual(5, gnome1.nodes.len);
 
     const added_node = gnome1.nodes[4];
-    try std.testing.expectEqual(@as(i64, 6), added_node.id);
+    try std.testing.expectEqual(6, added_node.id);
     try std.testing.expectEqual(NodeActivationType.sigmoid_steepened, added_node.activation_type);
 }
 
@@ -3072,7 +3031,7 @@ test "Genome mutate link weights" {
     var prng = std.Random.DefaultPrng.init(42);
     const rand = prng.random();
 
-    const res = try gnome1.mutateLinkWeights(rand, 0.5, 1.0, .gaussian);
+    const res = try gnome1.mutateLinkWeights(rand, 0.5, 1, .gaussian);
     try std.testing.expect(res);
 
     for (gnome1.genes, 0..) |gn, i| {
@@ -3199,7 +3158,7 @@ test "Genome mutate toggle enable" {
 
     // in our genome only one connection gene can be disabled to not break the network (BIAS -> OUT) because
     // we added extra connection gene to link BIAS and OUT
-    try std.testing.expectEqual(@as(usize, 1), mut_count);
+    try std.testing.expectEqual(1, mut_count);
 }
 
 test "Genome mutate gene re-enable" {
@@ -3232,7 +3191,7 @@ test "Genome mate multipoint" {
     var gnome2 = try buildTestGenome(allocator, 2);
     defer gnome2.deinit(allocator);
     const genome_id: i64 = 3;
-    var fitness1: f64 = 1.0;
+    var fitness1: f64 = 1;
     var fitness2: f64 = 2.3;
 
     var prng = std.Random.DefaultPrng.init(42);
@@ -3241,9 +3200,9 @@ test "Genome mate multipoint" {
     var genome_child = try gnome1.mateMultipoint(allocator, rand, gnome2, genome_id, fitness1, fitness2);
     defer genome_child.deinit(allocator);
 
-    try std.testing.expectEqual(@as(usize, 3), genome_child.genes.len);
-    try std.testing.expectEqual(@as(usize, 4), genome_child.nodes.len);
-    try std.testing.expectEqual(@as(usize, 3), genome_child.traits.len);
+    try std.testing.expectEqual(3, genome_child.genes.len);
+    try std.testing.expectEqual(4, genome_child.nodes.len);
+    try std.testing.expectEqual(3, genome_child.traits.len);
 
     // check unequal sized gene pools
     const new_gene = try Gene.initConnectionGene(allocator, try Link.initWithTrait(allocator, gnome1.traits[2], 5.5, gnome1.nodes[2], gnome1.nodes[3], false), 4, 0, true);
@@ -3255,9 +3214,9 @@ test "Genome mate multipoint" {
 
     var genome_child2 = try gnome1.mateMultipoint(allocator, rand, gnome2, genome_id, fitness1, fitness2);
     defer genome_child2.deinit(allocator);
-    try std.testing.expectEqual(@as(usize, 3), genome_child2.genes.len);
-    try std.testing.expectEqual(@as(usize, 4), genome_child2.nodes.len);
-    try std.testing.expectEqual(@as(usize, 3), genome_child2.traits.len);
+    try std.testing.expectEqual(3, genome_child2.genes.len);
+    try std.testing.expectEqual(4, genome_child2.nodes.len);
+    try std.testing.expectEqual(3, genome_child2.traits.len);
 }
 
 test "Genome mate multipoint modular" {
@@ -3268,7 +3227,7 @@ test "Genome mate multipoint modular" {
     var gnome2 = try buildTestModularGenome(allocator, 2);
     defer gnome2.deinit(allocator);
     const genome_id: i64 = 3;
-    const fitness1: f64 = 1.0;
+    const fitness1: f64 = 1;
     const fitness2: f64 = 2.3;
 
     var prng = std.Random.DefaultPrng.init(42);
@@ -3276,10 +3235,10 @@ test "Genome mate multipoint modular" {
 
     var genome_child = try gnome1.mateMultipoint(allocator, rand, gnome2, genome_id, fitness1, fitness2);
     defer genome_child.deinit(allocator);
-    try std.testing.expectEqual(@as(usize, 6), genome_child.genes.len);
-    try std.testing.expectEqual(@as(usize, 7), genome_child.nodes.len);
-    try std.testing.expectEqual(@as(usize, 3), genome_child.traits.len);
-    try std.testing.expectEqual(@as(usize, 1), genome_child.control_genes.?.len);
+    try std.testing.expectEqual(6, genome_child.genes.len);
+    try std.testing.expectEqual(7, genome_child.nodes.len);
+    try std.testing.expectEqual(3, genome_child.traits.len);
+    try std.testing.expectEqual(1, genome_child.control_genes.?.len);
 }
 
 test "Genome mate multipoint avg" {
@@ -3294,14 +3253,14 @@ test "Genome mate multipoint avg" {
     const rand = prng.random();
 
     const genome_id: i64 = 3;
-    var fitness1: f64 = 1.0;
+    var fitness1: f64 = 1;
     var fitness2: f64 = 2.3;
     var genome_child = try gnome1.mateMultipointAvg(allocator, rand, gnome2, genome_id, fitness1, fitness2);
     defer genome_child.deinit(allocator);
 
-    try std.testing.expectEqual(@as(usize, 3), genome_child.genes.len);
-    try std.testing.expectEqual(@as(usize, 4), genome_child.nodes.len);
-    try std.testing.expectEqual(@as(usize, 3), genome_child.traits.len);
+    try std.testing.expectEqual(3, genome_child.genes.len);
+    try std.testing.expectEqual(4, genome_child.nodes.len);
+    try std.testing.expectEqual(3, genome_child.traits.len);
 
     // check unequal sized gene pools
     const gene = try Gene.initConnectionGene(allocator, try Link.initWithTrait(allocator, gnome1.traits[2], 5.5, gnome1.nodes[2], gnome1.nodes[3], false), 4, 0, false);
@@ -3313,14 +3272,14 @@ test "Genome mate multipoint avg" {
     try tmp_genes.append(allocator, gene2);
     gnome2.genes = try tmp_genes.toOwnedSlice(allocator);
 
-    fitness1 = 15.0;
+    fitness1 = 15;
     fitness2 = 2.3;
     var genome_child2 = try gnome1.mateMultipointAvg(allocator, rand, gnome2, genome_id, fitness1, fitness2);
     defer genome_child2.deinit(allocator);
 
-    try std.testing.expectEqual(@as(usize, 4), genome_child2.genes.len);
-    try std.testing.expectEqual(@as(usize, 4), genome_child2.nodes.len);
-    try std.testing.expectEqual(@as(usize, 3), genome_child2.traits.len);
+    try std.testing.expectEqual(4, genome_child2.genes.len);
+    try std.testing.expectEqual(4, genome_child2.nodes.len);
+    try std.testing.expectEqual(3, genome_child2.traits.len);
 }
 
 test "Genome mate multipoint avg modular" {
@@ -3335,15 +3294,15 @@ test "Genome mate multipoint avg modular" {
     const rand = prng.random();
 
     const genome_id: i64 = 3;
-    const fitness1: f64 = 1.0;
+    const fitness1: f64 = 1;
     const fitness2: f64 = 2.3;
     var genome_child = try gnome1.mateMultipointAvg(allocator, rand, gnome2, genome_id, fitness1, fitness2);
     defer genome_child.deinit(allocator);
 
-    try std.testing.expectEqual(@as(usize, 6), genome_child.genes.len);
-    try std.testing.expectEqual(@as(usize, 7), genome_child.nodes.len);
-    try std.testing.expectEqual(@as(usize, 3), genome_child.traits.len);
-    try std.testing.expectEqual(@as(usize, 1), genome_child.control_genes.?.len);
+    try std.testing.expectEqual(6, genome_child.genes.len);
+    try std.testing.expectEqual(7, genome_child.nodes.len);
+    try std.testing.expectEqual(3, genome_child.traits.len);
+    try std.testing.expectEqual(1, genome_child.control_genes.?.len);
 }
 
 test "Genome mate singlepoint" {
@@ -3361,9 +3320,9 @@ test "Genome mate singlepoint" {
     var genome_child = try gnome1.mateSinglepoint(allocator, rand, gnome2, genome_id);
     defer genome_child.deinit(allocator);
 
-    try std.testing.expectEqual(@as(usize, 3), genome_child.genes.len);
-    try std.testing.expectEqual(@as(usize, 4), genome_child.nodes.len);
-    try std.testing.expectEqual(@as(usize, 3), genome_child.traits.len);
+    try std.testing.expectEqual(3, genome_child.genes.len);
+    try std.testing.expectEqual(4, genome_child.nodes.len);
+    try std.testing.expectEqual(3, genome_child.traits.len);
 
     // check unequal sized gene pools
     const gene = try Gene.initConnectionGene(allocator, try Link.initWithTrait(allocator, gnome1.traits[2], 5.5, gnome1.nodes[2], gnome1.nodes[3], false), 4, 0, false);
@@ -3373,9 +3332,9 @@ test "Genome mate singlepoint" {
     var genome_child2 = try gnome1.mateSinglepoint(allocator, rand, gnome2, genome_id);
     defer genome_child2.deinit(allocator);
 
-    try std.testing.expectEqual(@as(usize, 3), genome_child2.genes.len);
-    try std.testing.expectEqual(@as(usize, 4), genome_child2.nodes.len);
-    try std.testing.expectEqual(@as(usize, 3), genome_child2.traits.len);
+    try std.testing.expectEqual(3, genome_child2.genes.len);
+    try std.testing.expectEqual(4, genome_child2.nodes.len);
+    try std.testing.expectEqual(3, genome_child2.traits.len);
 
     // set second Genome genes to first + one more
     tmp_genes = .empty;
@@ -3386,17 +3345,16 @@ test "Genome mate singlepoint" {
     // append additional gene
     try tmp_genes.append(allocator, try Gene.initConnectionGene(allocator, try Link.initWithTrait(allocator, gnome2.traits[2], 5.5, gnome2.nodes[1], gnome2.nodes[3], true), 4, 0, false));
     // free gnome2 old genes
-    for (gnome2.genes) |gn| {
-        gn.deinit(allocator);
-    }
+    for (gnome2.genes) |gn| gn.deinit(allocator);
+
     allocator.free(gnome2.genes);
     gnome2.genes = try tmp_genes.toOwnedSlice(allocator);
     var genome_child3 = try gnome1.mateSinglepoint(allocator, rand, gnome2, genome_id);
     defer genome_child3.deinit(allocator);
 
-    try std.testing.expectEqual(@as(usize, 4), genome_child3.genes.len);
-    try std.testing.expectEqual(@as(usize, 4), genome_child3.nodes.len);
-    try std.testing.expectEqual(@as(usize, 3), genome_child3.traits.len);
+    try std.testing.expectEqual(4, genome_child3.genes.len);
+    try std.testing.expectEqual(4, genome_child3.nodes.len);
+    try std.testing.expectEqual(3, genome_child3.traits.len);
 }
 
 test "Genome mate singlepoint module" {
@@ -3414,10 +3372,10 @@ test "Genome mate singlepoint module" {
     var genome_child = try gnome1.mateSinglepoint(allocator, rand, gnome2, genome_id);
     defer genome_child.deinit(allocator);
 
-    try std.testing.expectEqual(@as(usize, 6), genome_child.genes.len);
-    try std.testing.expectEqual(@as(usize, 7), genome_child.nodes.len);
-    try std.testing.expectEqual(@as(usize, 3), genome_child.traits.len);
-    try std.testing.expectEqual(@as(usize, 1), genome_child.control_genes.?.len);
+    try std.testing.expectEqual(6, genome_child.genes.len);
+    try std.testing.expectEqual(7, genome_child.nodes.len);
+    try std.testing.expectEqual(3, genome_child.traits.len);
+    try std.testing.expectEqual(1, genome_child.control_genes.?.len);
 }
 
 // Regression test for audit bug #11: inserting before the first element used to
@@ -3448,7 +3406,7 @@ test "Genome gene insert at front (regression #11)" {
     const new_gene = try Gene.initConnectionGene(allocator, try Link.initWithTrait(allocator, gnome.traits[2], 5.5, gnome.nodes[2], gnome.nodes[3], false), first_innov - 1, 0, false);
     gnome.genes = try Genome.geneInsert(allocator, gnome.genes, new_gene);
 
-    try std.testing.expectEqual(@as(usize, 4), gnome.genes.len);
+    try std.testing.expectEqual(4, gnome.genes.len);
     try std.testing.expectEqual(first_innov - 1, gnome.genes[0].innovation_num);
     for (gnome.genes[1..], 0..) |gn, i| {
         try std.testing.expect(gn.innovation_num > gnome.genes[i].innovation_num);
@@ -3456,7 +3414,7 @@ test "Genome gene insert at front (regression #11)" {
 }
 
 // Regression test for audit bug #16: the child's MIMO control gene must be linked to the
-// child's own copies of the module IO nodes (goNEAT shares the parent's gene; Zig copies and re-links).
+// child's own copies of the module IO nodes, not to the parent's.
 test "Genome mate modules re-links control gene to child nodes (regression #16)" {
     const allocator = std.testing.allocator;
     var gnome1 = try buildTestGenome(allocator, 1);
@@ -3467,15 +3425,15 @@ test "Genome mate modules re-links control gene to child nodes (regression #16)"
     var prng = std.Random.DefaultPrng.init(42);
     const rand = prng.random();
 
-    var child = try gnome1.mateMultipoint(allocator, rand, gnome2, 3, 1.0, 2.3);
+    var child = try gnome1.mateMultipoint(allocator, rand, gnome2, 3, 1, 2.3);
     defer child.deinit(allocator);
 
-    try std.testing.expectEqual(@as(usize, 1), child.control_genes.?.len);
+    try std.testing.expectEqual(1, child.control_genes.?.len);
     const cg = child.control_genes.?[0];
     try std.testing.expect(cg != gnome2.control_genes.?[0]);
-    try std.testing.expectEqual(@as(usize, 2), cg.control_node.incoming.items.len);
-    try std.testing.expectEqual(@as(usize, 1), cg.control_node.outgoing.items.len);
-    try std.testing.expectEqual(@as(usize, 3), cg.io_nodes.len);
+    try std.testing.expectEqual(2, cg.control_node.incoming.items.len);
+    try std.testing.expectEqual(1, cg.control_node.outgoing.items.len);
+    try std.testing.expectEqual(3, cg.io_nodes.len);
     // every IO node of the child's module is one of the child's own nodes (not the parent's)
     for (cg.io_nodes) |io_node| {
         var found = false;
@@ -3488,7 +3446,7 @@ test "Genome mate modules re-links control gene to child nodes (regression #16)"
 }
 
 // Regression test for audit bug #16: when no module IO node is inherited, the child is a plain genome
-// (goNEAT returns NewGenome when mateModules finds no intersecting modules).
+// without control genes.
 test "Genome mate modules without intersection gives plain genome (regression #16)" {
     const allocator = std.testing.allocator;
     var gnome1 = try buildTestGenome(allocator, 1);
@@ -3500,9 +3458,179 @@ test "Genome mate modules without intersection gives plain genome (regression #1
     const rand = prng.random();
 
     // parent 1 (non-modular) is fitter, so parent 2's excess genes (and module IO nodes) are not inherited
-    var child = try gnome1.mateMultipoint(allocator, rand, gnome2, 3, 2.3, 1.0);
+    var child = try gnome1.mateMultipoint(allocator, rand, gnome2, 3, 2.3, 1);
     defer child.deinit(allocator);
 
-    try std.testing.expect(child.control_genes == null);
-    try std.testing.expectEqual(@as(usize, 4), child.nodes.len);
+    try std.testing.expectEqual(null, child.control_genes);
+    try std.testing.expectEqual(4, child.nodes.len);
+}
+
+/// The plain text encoding of `buildTestGenome(1)`.
+const test_genome_str =
+    \\genomestart 1
+    \\trait 1 0.1 0 0 0 0 0 0 0
+    \\trait 2 0.3 0 0 0 0 0 0 0
+    \\trait 3 0.2 0 0 0 0 0 0 0
+    \\node 1 0 1 1 null
+    \\node 2 0 1 1 null
+    \\node 3 0 1 3 sigmoid_steepened
+    \\node 4 0 0 2 sigmoid_steepened
+    \\gene 1 1 4 1.5 false 1 0 true
+    \\gene 3 2 4 2.5 false 2 0 true
+    \\gene 2 3 4 3.5 false 3 0 true
+    \\genomeend 1
+    \\
+;
+
+test "Trait.neat.write" {
+    const allocator = std.testing.allocator;
+    const params = [_]f64{ 0.40227575878298616, 0.0, 0.0, 0.0, 0.0, 0.3245553261200018, 0.0, 0.12248956525856575 };
+    var t = try Trait.init(allocator, params.len);
+    defer t.deinit(allocator);
+    t.id = 2;
+    @memcpy(t.params, &params);
+
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try Trait.neat.write(t, &out.writer);
+    try std.testing.expectEqualStrings("2 0.40227575878298616 0 0 0 0 0.3245553261200018 0 0.12248956525856575", out.written());
+
+    var failing: std.Io.Writer = .failing;
+    try std.testing.expectError(error.WriteFailed, Trait.neat.write(t, &failing));
+}
+
+test "NNode.neat.write" {
+    const allocator = std.testing.allocator;
+    var t = try Trait.init(allocator, 8);
+    defer t.deinit(allocator);
+    t.id = 10;
+    var node = try NNode.init(allocator, 1, .input);
+    defer node.deinit(allocator);
+    node.trait = t;
+
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try NNode.neat.write(node, &out.writer);
+    try std.testing.expectEqualStrings("1 10 1 1 sigmoid_steepened", out.written());
+
+    var failing: std.Io.Writer = .failing;
+    try std.testing.expectError(error.WriteFailed, NNode.neat.write(node, &failing));
+}
+
+test "Gene.neat.write" {
+    const allocator = std.testing.allocator;
+    const weight: f64 = 1.1983046913458986;
+    var t = try Trait.init(allocator, 8);
+    defer t.deinit(allocator);
+    t.id = 1;
+    var in_node = try NNode.init(allocator, 1, .input);
+    defer in_node.deinit(allocator);
+    var out_node = try NNode.init(allocator, 4, .hidden);
+    defer out_node.deinit(allocator);
+    var gene = try Gene.initWithTrait(allocator, t, weight, in_node, out_node, false, 1, weight);
+    defer gene.deinit(allocator);
+    gene.is_enabled = false;
+
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try Gene.neat.write(gene, &out.writer);
+    try std.testing.expectEqualStrings("1 1 4 1.1983046913458986 false 1 1.1983046913458986 false", out.written());
+
+    var failing: std.Io.Writer = .failing;
+    try std.testing.expectError(error.WriteFailed, Gene.neat.write(gene, &failing));
+}
+
+test "Genome.neat.write" {
+    const allocator = std.testing.allocator;
+    var genome = try buildTestGenome(allocator, 1);
+    defer genome.deinit(allocator);
+
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try Genome.neat.write(genome, &out.writer);
+    try std.testing.expectEqualStrings(test_genome_str, out.written());
+
+    var failing: std.Io.Writer = .failing;
+    try std.testing.expectError(error.WriteFailed, Genome.neat.write(genome, &failing));
+}
+
+test "Genome.neat.writeFile then readFile" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(allocator, ".zig-cache/tmp/{s}/genomes/test_genome", .{tmp.sub_path});
+    defer allocator.free(path);
+
+    var genome = try buildTestGenome(allocator, 1);
+    defer genome.deinit(allocator);
+    try Genome.neat.writeFile(genome, io, path);
+
+    var read_back = try Genome.neat.readFile(allocator, io, path);
+    defer read_back.deinit(allocator);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try Genome.neat.write(read_back, &out.writer);
+    try std.testing.expectEqualStrings(test_genome_str, out.written());
+}
+
+test "Genome.neat.read" {
+    const allocator = std.testing.allocator;
+    // reading stops after `genomeend`, so the next Genome can be read from the same reader
+    var reader: std.Io.Reader = .fixed(test_genome_str ++ test_genome_str);
+    for (0..2) |_| {
+        var genome = try Genome.neat.read(allocator, &reader);
+        defer genome.deinit(allocator);
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        try Genome.neat.write(genome, &out.writer);
+        try std.testing.expectEqualStrings(test_genome_str, out.written());
+    }
+    try std.testing.expectEqual(null, try reader.takeDelimiter('\n'));
+}
+
+test "Genome.neat.read error" {
+    const allocator = std.testing.allocator;
+    var failing: std.Io.Reader = .failing;
+    try std.testing.expectError(error.ReadFailed, Genome.neat.read(allocator, &failing));
+
+    var unsplittable: std.Io.Reader = .fixed("genomestart 1\ntrait\n");
+    try std.testing.expectError(error.MalformedGenomeFile, Genome.neat.read(allocator, &unsplittable));
+
+    // the traits and nodes read before the malformed gene are freed
+    var malformed: std.Io.Reader = .fixed("genomestart 1\ntrait 1 0.1 0 0 0 0 0 0 0\nnode 1 0 1 1\ngene 1 1\n");
+    try std.testing.expect(std.meta.isError(Genome.neat.read(allocator, &malformed)));
+}
+
+/// Writes the test modular genome as JSON (with traits, nodes, genes and modules); the caller frees the result.
+fn testModularGenomeJson(allocator: std.mem.Allocator) ![]u8 {
+    var genome = try buildTestModularGenome(allocator, 1);
+    defer genome.deinit(allocator);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try Genome.json.write(genome, &out.writer);
+    return out.toOwnedSlice();
+}
+
+fn readGenomeJson(allocator: std.mem.Allocator, text: []const u8) !void {
+    var reader: std.Io.Reader = .fixed(text);
+    const genome = try Genome.json.read(allocator, &reader);
+    genome.deinit(allocator);
+}
+
+test "Genome.json.read frees everything when an allocation fails" {
+    const text = try testModularGenomeJson(std.testing.allocator);
+    defer std.testing.allocator.free(text);
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, readGenomeJson, .{text});
+}
+
+test "Genome.json.read frees a partially parsed genome" {
+    const allocator = std.testing.allocator;
+    const text = try testModularGenomeJson(allocator);
+    defer allocator.free(text);
+    // every proper prefix ending before the closing brace fails to parse after some of its values were allocated
+    const end = std.mem.lastIndexOfScalar(u8, text, '}').?;
+    for (1..end) |len| {
+        try std.testing.expectError(error.UnexpectedEndOfInput, readGenomeJson(allocator, text[0..len]));
+    }
 }

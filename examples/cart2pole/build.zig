@@ -1,8 +1,19 @@
 const std = @import("std");
 
+/// Builds the example executable, with a `run` step that runs it and a `test` step that runs its tests.
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
-    const optimize = b.standardOptimizeOption(.{});
+    // Default to ReleaseSafe: in Debug, `std.testing.allocator` captures a DWARF-unwound stack trace on every
+    // allocation, which makes the 5-trial experiments in the tests run for hours instead of under a minute.
+    const optimize: std.builtin.Optimize = b.option(
+        std.builtin.Optimize,
+        "optimize",
+        "Prioritize performance, safety, or binary size (default: ReleaseSafe)",
+    ) orelse switch (b.graph.release_mode) {
+        .fast => .fast,
+        .small => .small,
+        else => .safe,
+    };
 
     const zigNEAT = b.dependency("zigNEAT", .{
         .target = target,

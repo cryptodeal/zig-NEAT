@@ -11,13 +11,13 @@ pub const Link = struct {
     cxn_weight: f64,
     /// NNode inputting into the connection.
     in_node: ?*NNode,
-    // NNode that the link affects.
+    /// NNode that the link affects.
     out_node: ?*NNode,
-    // If true, the link is recurrent.
+    /// If true, the link is recurrent.
     is_recurrent: bool = false,
-    // If true, link is time delayed.
+    /// If true, link is time delayed.
     is_time_delayed: bool = false,
-    // Points to Trait of params for genetic creation.
+    /// Points to Trait of params for genetic creation.
     trait: ?*Trait = null,
     /// Learning Parameters; the following parameters are for use in neurons that
     /// learn through habituation, sensitization, or Hebbian-type processes.
@@ -25,7 +25,8 @@ pub const Link = struct {
     /// Denotes whether params is allocated (used internally when calling deinit).
     has_params: bool = false,
 
-    /// Initializes a new Link with the specified weight, input and output neurons connected recurrently or not.
+    /// Allocates a new Link with the given weight from `input_node` to `output_node`, recurrent or not, without a
+    /// Trait. The caller owns it.
     pub fn init(allocator: std.mem.Allocator, weight: f64, input_node: ?*NNode, output_node: ?*NNode, recurrent: bool) !*Link {
         const link: *Link = try allocator.create(Link);
         link.* = .{
@@ -37,32 +38,34 @@ pub const Link = struct {
         return link;
     }
 
-    /// Initializes a new Link with the specified Trait.
+    /// Allocates a new Link like `init`, with its parameters derived from `trait` (which stays owned by the caller).
+    /// The caller owns it.
     pub fn initWithTrait(allocator: std.mem.Allocator, trait: ?*Trait, weight: f64, input_node: ?*NNode, output_node: ?*NNode, recurrent: bool) !*Link {
         var link: *Link = try Link.init(allocator, weight, input_node, output_node, recurrent);
+        errdefer link.deinit(allocator);
         link.trait = trait;
         try link.deriveTrait(allocator, trait);
         return link;
     }
 
-    /// Initializes a new Link with parameters taken from provided ones and connecting specified nodes.
+    /// Allocates a new Link from `in_node` to `out_node` with the weight, recurrence and Trait of `l`. The caller owns
+    /// it.
     pub fn initCopy(allocator: std.mem.Allocator, l: *Link, in_node: *NNode, out_node: *NNode) !*Link {
         var link: *Link = try Link.init(allocator, l.cxn_weight, in_node, out_node, l.is_recurrent);
+        errdefer link.deinit(allocator);
         link.trait = l.trait;
         try link.deriveTrait(allocator, l.trait);
         return link;
     }
 
-    /// Frees all associated memory.
-    pub fn deinit(self: *Link, allocator: std.mem.Allocator) void {
-        if (self.has_params) {
-            allocator.free(self.params);
-        }
+    /// Frees the Link's parameters, if any, and the Link itself.
+    pub fn deinit(self: *const Link, allocator: std.mem.Allocator) void {
+        if (self.has_params) allocator.free(self.params);
         allocator.destroy(self);
     }
 
-    /// Tests for equality between two Links.
-    pub fn isEql(self: *Link, l: *Link) bool {
+    /// Returns whether the two Links have the same weight, flags, Trait and parameters, and connect equal nodes.
+    pub fn isEql(self: *const Link, l: *const Link) bool {
         // check equality of fields w primitive types
         if (self.cxn_weight != l.cxn_weight or self.is_recurrent != l.is_recurrent or self.is_time_delayed != l.is_time_delayed or self.has_params != l.has_params) {
             return false;
@@ -93,20 +96,18 @@ pub const Link = struct {
     }
 
     /// Copy Trait parameters into this link's parameters.
-    pub fn deriveTrait(self: *Link, allocator: std.mem.Allocator, t: ?*Trait) !void {
+    pub fn deriveTrait(self: *Link, allocator: std.mem.Allocator, t: ?*const Trait) !void {
         if (t) |t_| {
             // modifies Link params; use Link's allocator
             self.params = try allocator.alloc(f64, t_.params.len);
             self.has_params = true;
-            for (t_.params, 0..) |p, i| {
-                self.params[i] = p;
-            }
+            for (t_.params, 0..) |p, i| self.params[i] = p;
         }
     }
 
     /// Checks if this link is genetically equal to provided one, i.e. connects nodes with the
     /// same IDs and has equal recurrent flag. I.e. if both links represent the same Gene.
-    pub fn isGeneticallyEql(self: *Link, other: *Link) bool {
+    pub fn isGeneticallyEql(self: *const Link, other: *const Link) bool {
         const same_in_node: bool = self.in_node.?.id == other.in_node.?.id;
         // std.log.debug("\nsame_in_node: {any}; self.in_node.id: {d} - other.in_node.id: {d}\n", .{ same_in_node, self.in_node.?.id, other.in_node.?.id });
         const same_out_node: bool = self.out_node.?.id == other.out_node.?.id;
@@ -116,27 +117,26 @@ pub const Link = struct {
         return same_in_node and same_out_node and same_recurrent;
     }
 
-    // TODO (@cryptodeal): remove and use `format`
-    pub fn string(self: *Link, allocator: std.mem.Allocator) ![]const u8 {
-        var buffer: std.ArrayList(u8) = .empty;
-        try buffer.print(allocator, "[Link: ({?f} <-> {?f}), weight: {d:.3}, recurrent: {any}, time delayed: {any}]", .{
+    /// Formats the Link for printing to writer.
+    pub fn format(self: Link, writer: *std.Io.Writer) !void {
+        try writer.print("[Link: ({?f} <-> {?f}), weight: {d:.3}, recurrent: {any}, time delayed: {any}]", .{
             self.in_node,
             self.out_node,
             self.cxn_weight,
             self.is_recurrent,
             self.is_time_delayed,
         });
-        return buffer.toOwnedSlice(allocator);
     }
 
-    pub fn idString(self: *Link, allocator: std.mem.Allocator) ![]const u8 {
+    /// Returns the Link's id, `<input node id>-<output node id>`. The caller owns it.
+    pub fn idString(self: *const Link, allocator: std.mem.Allocator) ![]const u8 {
         var buffer: std.ArrayList(u8) = .empty;
         try buffer.print(allocator, "{d}-{d}", .{ self.in_node.?.id, self.out_node.?.id });
         return buffer.toOwnedSlice(allocator);
     }
 };
 
-test "is genetically equal" {
+test "Link.isGeneticallyEql" {
     const allocator = std.testing.allocator;
     var in = try NNode.init(allocator, 1, .input);
     defer in.deinit(allocator);
@@ -171,7 +171,7 @@ test "is genetically equal" {
     try std.testing.expect(!equals);
 }
 
-test "new link copy" {
+test "Link.initCopy" {
     const allocator = std.testing.allocator;
     var in = try NNode.init(allocator, 1, .input);
     defer in.deinit(allocator);
@@ -205,7 +205,7 @@ test "new link copy" {
     try std.testing.expectEqual(out_copy, link_copy.out_node.?);
 }
 
-test "new link w trait" {
+test "Link.initWithTrait" {
     const allocator = std.testing.allocator;
     var in = try NNode.init(allocator, 1, .input);
     defer in.deinit(allocator);
@@ -234,7 +234,7 @@ test "new link w trait" {
     try std.testing.expect(!link.is_recurrent);
 }
 
-test "new link" {
+test "Link.init" {
     const allocator = std.testing.allocator;
     var in = try NNode.init(allocator, 1, .input);
     defer in.deinit(allocator);
@@ -252,25 +252,7 @@ test "new link" {
     try std.testing.expect(link.is_recurrent);
 }
 
-// test "stringify link" {
-//     const allocator = std.testing.allocator;
-//     var in = try NNode.init(allocator, 1, .input);
-//     defer in.deinit(allocator);
-//     var out = try NNode.init(allocator, 2, .output);
-//     defer out.deinit(allocator);
-
-//     const w: f64 = 10.9;
-
-//     var link = try Link.init(allocator, w, in, out, true);
-//     defer link.deinit(allocator);
-
-//     // TODO: fix segmentation fault caused when trying to free allocated memory for string
-//     const str = try link.string(allocator);
-//     defer allocator.free(str);
-//     try std.testing.expect(str.len > 0);
-// }
-
-test "link id string" {
+test "Link.idString" {
     const allocator = std.testing.allocator;
     var in = try NNode.init(allocator, 1, .input);
     defer in.deinit(allocator);

@@ -1,19 +1,24 @@
 const std = @import("std");
+const neat_log = @import("../log.zig");
 const utils = @import("utils.zig");
 
 const getInfValue = utils.getInfValue;
 const IdxMapType = utils.IdxMapType;
 const idEql = utils.idEql;
 
+/// Returns the type of a shortest path between two nodes, as returned by `AllShortest.between`.
 pub fn Between(comptime WeightType: type, comptime NodeType: type) type {
     return struct {
+        /// The nodes of the path, from the source to the destination; null if there is no path.
         path: ?std.ArrayList(*NodeType) = null,
+        /// The total weight of the path.
         weight: WeightType,
+        /// Whether this is the only shortest path between the two nodes.
         unique: bool,
 
         const Self = @This();
 
-        // TODO (@cryptodeal): maybe there's a more ergonomic way to pass `std.ArrayList`?
+        /// Initializes a new path, taking ownership of `path`. The caller owns the result.
         pub fn init(allocator: std.mem.Allocator, path: ?std.ArrayList(*NodeType), wt: WeightType, unique: bool) !*Self {
             const self: *Self = try allocator.create(Self);
             self.* = .{
@@ -24,6 +29,7 @@ pub fn Between(comptime WeightType: type, comptime NodeType: type) type {
             return self;
         }
 
+        /// Frees the path and the struct itself.
         pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
             if (self.path) |*path| path.deinit(allocator);
             allocator.destroy(self);
@@ -31,21 +37,26 @@ pub fn Between(comptime WeightType: type, comptime NodeType: type) type {
     };
 }
 
+/// Returns the type of all the shortest paths between two nodes, as returned by `AllShortest.allBetween`.
 pub fn AllBetween(comptime WeightType: type, comptime NodeType: type) type {
     const Inf_Val = comptime getInfValue(WeightType);
 
     return struct {
+        /// The paths, each listing the nodes from the source to the destination; null if there are none.
         paths: ?std.ArrayList(std.ArrayList(*NodeType)) = null,
+        /// The total weight of each path (all shortest paths have the same weight).
         weight: WeightType = Inf_Val,
 
         const Self = @This();
 
+        /// Initializes an empty set of paths. The caller owns the result.
         pub fn init(allocator: std.mem.Allocator) !*Self {
             const self: *Self = try allocator.create(Self);
             self.* = .{};
             return self;
         }
 
+        /// Frees the paths and the struct itself.
         pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
             if (self.paths) |*paths| {
                 for (paths.items) |*p| p.deinit(allocator);
@@ -54,24 +65,26 @@ pub fn AllBetween(comptime WeightType: type, comptime NodeType: type) type {
             allocator.destroy(self);
         }
 
-        pub fn addPath(self: *Self, allocator: std.mem.Allocator, path: *std.ArrayList(*NodeType)) !void {
-            if (self.paths == null) {
-                self.paths = .empty;
-            }
+        /// Adds a path, taking ownership of its list.
+        pub fn addPath(self: *Self, allocator: std.mem.Allocator, path: *const std.ArrayList(*NodeType)) !void {
+            if (self.paths == null) self.paths = .empty;
             try self.paths.?.append(allocator, path.*);
         }
     };
 }
 
+/// Returns the type of the shortest path to a node, as returned by `Shortest.pathTo`.
 pub fn PathTo(comptime WeightType: type, comptime NodeType: type) type {
     return struct {
+        /// The total weight of the path.
         weight: WeightType,
+        /// The nodes of the path, from the source to the destination.
         path: std.ArrayList(*NodeType),
 
         const Self = @This();
 
-        // TODO (@cryptodeal): maybe there's a more ergonomic way to pass `std.ArrayList`?
-        pub fn init(allocator: std.mem.Allocator, path: *std.ArrayList(*NodeType), weight: WeightType) !*Self {
+        /// Initializes a new path, taking ownership of the list in `path`. The caller owns the result.
+        pub fn init(allocator: std.mem.Allocator, path: *const std.ArrayList(*NodeType), weight: WeightType) !*Self {
             const self: *Self = try allocator.create(Self);
             self.* = .{
                 .path = path.*,
@@ -80,6 +93,7 @@ pub fn PathTo(comptime WeightType: type, comptime NodeType: type) type {
             return self;
         }
 
+        /// Frees the path and the struct itself.
         pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
             self.path.deinit(allocator);
             allocator.destroy(self);
@@ -96,12 +110,15 @@ pub fn Shortest(comptime WeightType: type, comptime IdType: type, comptime NodeT
     return struct {
         const VerticesMap = if (IdType == []const u8) ?std.StringHashMapUnmanaged(*NodeType) else ?std.AutoHashMapUnmanaged(IdType, *NodeType);
 
+        /// The source node of the shortest-path tree.
         src: *NodeType,
+        /// The graph's nodes by id (borrowed from the graph).
         nodes: VerticesMap,
         /// Distance from `src` to each node, indexed by `Node.index`.
         dist: []WeightType,
         /// Predecessor of each node on its shortest path from `src`, indexed by `Node.index`.
         prev: []?*NodeType,
+        /// Whether a negative cycle was found, which makes some shortest paths undefined.
         has_negative_cycle: bool = false,
 
         const Self = @This();
@@ -118,44 +135,44 @@ pub fn Shortest(comptime WeightType: type, comptime IdType: type, comptime NodeT
             return self;
         }
 
-        pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
+        /// Frees the distances, the predecessors and the struct itself.
+        pub fn deinit(self: *const Self, allocator: std.mem.Allocator) void {
             allocator.free(self.dist);
             allocator.free(self.prev);
             allocator.destroy(self);
         }
 
-        pub fn from(self: *Self) *NodeType {
+        /// Returns the source node of the shortest-path tree.
+        pub fn from(self: *const Self) *NodeType {
             return self.src;
         }
 
         /// Returns the weight of the shortest path from `src` to `dst`; "infinity"
-        /// (`utils.getInfValue`) if `dst` is unreachable or not in the graph (as gonum's `WeightTo`).
-        pub fn weightTo(self: *Self, dst: IdType) WeightType {
+        /// (`utils.getInfValue`) if `dst` is unreachable or not in the graph.
+        pub fn weightTo(self: *const Self, dst: IdType) WeightType {
             const node = self.nodes.?.get(dst) orelse return Inf_Val;
             return self.dist[node.index];
         }
 
-        pub fn pathTo(self: *Self, allocator: std.mem.Allocator, dst: IdType) !*PathTo(WeightType, NodeType) {
+        /// Returns the shortest path from the source to `dst`, with an infinite weight and an empty path if `dst` is
+        /// unreachable. Returns `error.VertexNotFound` if `dst` is not in the graph. The caller owns the result.
+        pub fn pathTo(self: *const Self, allocator: std.mem.Allocator, dst: IdType) !*PathTo(WeightType, NodeType) {
             var dest = self.nodes.?.get(dst) orelse {
-                std.log.debug("Vertice not found in graph\n", .{});
+                neat_log.debug("Vertice not found in graph\n", .{});
                 return error.VertexNotFound;
             };
             const dst_index = dest.index;
             var path: std.ArrayList(*NodeType) = .empty;
-            // unreachable: no path, at an infinite weight (as gonum's `To`)
+            // unreachable: no path, at an infinite weight
             if (dest != self.src and self.prev[dst_index] == null) return .init(allocator, &path, Inf_Val);
             errdefer path.deinit(allocator);
             try path.append(allocator, dest);
-            // var weight: WeightType = 99999999;
-            // TODO (@cryptodeal): verify that we actually need to check for negative cycles
-            // previously implementation typed `n: u32`, which makes `n < 0` impossible. Fixed
-            // this bug, but the `n < 0` check might be unreachable?
             var n: i64 = @intCast(self.nodes.?.count());
             while (dest != self.src) {
                 dest = self.prev[dest.index].?;
                 try path.append(allocator, dest);
                 if (n < 0) {
-                    std.log.debug("path: unexpected negative cycle\n", .{});
+                    neat_log.debug("path: unexpected negative cycle\n", .{});
                     return error.NegativeWeightCycle;
                 }
                 n -= 1;
@@ -166,22 +183,33 @@ pub fn Shortest(comptime WeightType: type, comptime IdType: type, comptime NodeT
     };
 }
 
+/// Returns the type of a single-source shortest-path tree that keeps every alternative predecessor, so all the shortest
+/// paths can be found.
 pub fn ShortestAlts(comptime IdType: type, comptime WeightType: type, comptime NodeType: type) type {
     const Inf_Val = getInfValue(WeightType);
 
     return struct {
+        /// The source node.
         src: *NodeType,
+        /// The nodes, by their index in this struct.
         nodes: []*NodeType,
+        /// Maps a node id to its index in `nodes`.
         index_of: IdxMapType(IdType),
+        /// The number of nodes.
         N: usize,
+        /// The distance from `src` to each node, by index.
         dist: []WeightType,
+        /// The alternative next nodes on the shortest paths through each node, by index.
         next: []?std.ArrayList(usize),
+        /// Whether a negative cycle was found, which makes some shortest paths undefined.
         has_negative_cycle: bool = false,
 
         const Self = @This();
 
-        pub fn init(allocator: std.mem.Allocator, src: *NodeType, N: usize) !*Self {
+        /// Initializes the struct for `N` nodes, with every distance infinite. The caller owns the result.
+        pub fn init(allocator: std.mem.Allocator, src: *const NodeType, N: usize) !*Self {
             const alt = try allocator.create(Self);
+            errdefer allocator.destroy(alt);
             alt.* = .{
                 .src = src,
                 .nodes = try allocator.alloc(*NodeType, N),
@@ -195,7 +223,8 @@ pub fn ShortestAlts(comptime IdType: type, comptime WeightType: type, comptime N
             return alt;
         }
 
-        pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
+        /// Frees the shortest-path tree.
+        pub fn deinit(self: *const Self, allocator: std.mem.Allocator) void {
             self.index_of.deinit(allocator);
             allocator.free(self.nodes);
             allocator.free(self.dist);
@@ -206,19 +235,25 @@ pub fn ShortestAlts(comptime IdType: type, comptime WeightType: type, comptime N
     };
 }
 
+/// Returns the type of the shortest paths between every pair of nodes, as found by the Floyd-Warshall and Johnson
+/// algorithms.
 pub fn AllShortest(comptime IdType: type, comptime WeightType: type, comptime NodeType: type) type {
     const Inf_Val = comptime getInfValue(WeightType);
 
     return struct {
+        /// The number of nodes.
         N: usize,
+        /// The nodes, by their index in this struct.
         nodes: []*NodeType,
         /// `dist[i][j]` is the weight of the shortest path from `nodes[i]` to `nodes[j]`
         /// (the rows are slices of one contiguous buffer).
         dist: [][]WeightType,
+        /// Maps a node id to its index in `nodes`.
         index_of: IdxMapType(IdType),
         /// Intermediate nodes of the shortest paths from `nodes[src]` to `nodes[dst]`, at
         /// `src + dst * N`. The lists are allocated from `arena`.
         next: []?std.ArrayList(usize),
+        /// Whether the paths are built from the source forward (otherwise from the destination backward).
         forward: bool,
         /// Backs the lists in `next`: there can be one list per pair of nodes, so allocating
         /// them from an arena is much cheaper than one allocation (and free) each.
@@ -226,6 +261,7 @@ pub fn AllShortest(comptime IdType: type, comptime WeightType: type, comptime No
 
         const Self = @This();
 
+        /// Initializes the struct for `N` nodes, with every distance infinite. The caller owns the result.
         pub fn init(allocator: std.mem.Allocator, N: usize, forward: bool) !*Self {
             const self: *Self = try allocator.create(Self);
             errdefer allocator.destroy(self);
@@ -250,6 +286,7 @@ pub fn AllShortest(comptime IdType: type, comptime WeightType: type, comptime No
             return self;
         }
 
+        /// Frees the shortest paths.
         pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
             if (self.dist.len > 0) allocator.free(self.dist[0].ptr[0 .. self.N * self.N]);
             allocator.free(self.dist);
@@ -266,14 +303,14 @@ pub fn AllShortest(comptime IdType: type, comptime WeightType: type, comptime No
         }
 
         /// Returns a copy of the intermediate nodes stored for `src` -> `dst`; owned by the caller.
-        pub fn at(self: *Self, allocator: std.mem.Allocator, src: usize, dst: usize) ![]usize {
+        pub fn at(self: *const Self, allocator: std.mem.Allocator, src: usize, dst: usize) ![]usize {
             if (self.next[src + dst * self.nodes.len]) |og| {
                 return allocator.dupe(usize, og.items);
             } else return &.{};
         }
 
         /// Takes ownership of `mid`, which must have been allocated with `allocator`.
-        pub fn set(self: *Self, allocator: std.mem.Allocator, src: usize, dst: usize, wt: WeightType, mid: []usize) !void {
+        pub fn set(self: *const Self, allocator: std.mem.Allocator, src: usize, dst: usize, wt: WeightType, mid: []const usize) !void {
             defer allocator.free(mid);
             try self.replaceNext(allocator, src + dst * self.nodes.len, mid);
             self.dist[src][dst] = wt;
@@ -333,16 +370,18 @@ pub fn AllShortest(comptime IdType: type, comptime WeightType: type, comptime No
             try self.add(allocator, src, dst, from_list.items);
         }
 
-        pub fn weight(self: *Self, src: IdType, dst: IdType) WeightType {
+        /// Returns the weight of the shortest path from `src` to `dst`, or infinity if either node is unknown.
+        pub fn weight(self: *const Self, src: IdType, dst: IdType) WeightType {
             const from = self.index_of.get(src);
             const to = self.index_of.get(dst);
-            if (from == null or to == null) {
-                return Inf_Val;
-            }
+            if (from == null or to == null) return Inf_Val;
             return self.dist[from.?][to.?];
         }
 
-        pub fn between(self: *Self, allocator: std.mem.Allocator, rand: std.Random, src: IdType, dst: IdType) !*Between(WeightType, NodeType) {
+        /// Returns a shortest path from `src` to `dst`, picking at random (with `rand`) where there are several, and
+        /// whether it is the only one. A node's path to itself is that node, and unknown or unreachable nodes give a
+        /// null path. The caller owns the result.
+        pub fn between(self: *const Self, allocator: std.mem.Allocator, rand: std.Random, src: IdType, dst: IdType) !*Between(WeightType, NodeType) {
             var from = self.index_of.get(src);
             var to = self.index_of.get(dst);
             if (from == null or to == null or self.nextAt(from.?, to.?).len == 0) {
@@ -359,9 +398,7 @@ pub fn AllShortest(comptime IdType: type, comptime WeightType: type, comptime No
             }
 
             const wt = self.dist[from.?][to.?];
-            if (wt == -Inf_Val) {
-                return .init(allocator, null, wt, false);
-            }
+            if (wt == -Inf_Val) return .init(allocator, null, wt, false);
 
             var seen = try allocator.alloc(i64, self.nodes.len);
             defer allocator.free(seen);
@@ -390,9 +427,7 @@ pub fn AllShortest(comptime IdType: type, comptime WeightType: type, comptime No
                 } else {
                     next = c[0];
                 }
-                if (seen[next] >= 0) {
-                    try path.resize(allocator, @as(usize, @intCast(seen[next])));
-                }
+                if (seen[next] >= 0) try path.resize(allocator, @as(usize, @intCast(seen[next])));
                 seen[next] = @as(i64, @intCast(path.items.len));
                 try path.append(allocator, self.nodes[next]);
                 if (self.forward) {
@@ -401,22 +436,18 @@ pub fn AllShortest(comptime IdType: type, comptime WeightType: type, comptime No
                     to = next;
                 }
             }
-            if (!self.forward) {
-                std.mem.reverse(*NodeType, path.items);
-            }
+            if (!self.forward) std.mem.reverse(*NodeType, path.items);
             return .init(allocator, path, wt, unique);
         }
 
-        /// Returns all shortest paths from `src` to `dst` (port of gonum's `AllShortest.AllBetween`).
+        /// Returns all shortest paths from `src` to `dst`.
         /// Each path is listed from `src` to `dst`.
         pub fn allBetween(self: *Self, allocator: std.mem.Allocator, src: IdType, dst: IdType) !*AllBetween(WeightType, NodeType) {
             var res: *AllBetween(WeightType, NodeType) = try .init(allocator);
             errdefer res.deinit(allocator);
             const from = self.index_of.get(src);
             const to = self.index_of.get(dst);
-            if (from == null or to == null) {
-                return res;
-            }
+            if (from == null or to == null) return res;
             if (self.nextAt(from.?, to.?).len == 0) {
                 if (idEql(IdType, src, dst)) {
                     var path: std.ArrayList(*NodeType) = .empty;
@@ -450,7 +481,7 @@ pub fn AllShortest(comptime IdType: type, comptime WeightType: type, comptime No
 
         /// Depth-first walk over the intermediate nodes from `from` to `to`. `path` holds the
         /// nodes walked so far and `seen` marks them; both are restored before returning, so
-        /// every branch sees the same state as gonum's per-branch copies. Complete paths are
+        /// every branch sees the same state, as with per-branch copies. Complete paths are
         /// copied into `res`.
         fn allBetweenImpl(self: *Self, allocator: std.mem.Allocator, from: usize, to: usize, seen: []bool, path: *std.ArrayList(*NodeType), res: *AllBetween(WeightType, NodeType)) !void {
             if (from == to) {

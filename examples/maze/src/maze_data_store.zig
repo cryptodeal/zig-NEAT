@@ -3,35 +3,37 @@ const env = @import("environment.zig");
 
 const Point = env.Point;
 
-/// Record holding info about individual maze agent performance at the end of simulation
+/// The result of one maze agent's simulation, recorded for later analysis.
 pub const AgentRecord = struct {
-    /// id of the Agent
+    /// The ID of the Agent: its number among the agents evaluated in the trial.
     agent_id: usize = undefined,
-    /// Agent's X position at the end of simulation
+    /// The Agent's X position at the end of the simulation.
     x: f64 = undefined,
-    /// Agent's Y position at the end of simulation
+    /// The Agent's Y position at the end of the simulation.
     y: f64 = undefined,
-    /// fitness value of the Agent
+    /// The fitness of the Agent.
     fitness: f64 = undefined,
-    /// flag indicating whether Agent reached maze exit
+    /// Whether the Agent reached the maze exit.
     got_exit: bool = false,
-    /// the population generation when agent data was collected
+    /// The population generation in which the Agent was evaluated.
     generation: usize = undefined,
-    /// the associated novelty value
+    /// The novelty score of the Agent.
     novelty: f64 = undefined,
 
-    /// The ID of species to whom individual belongs
+    /// The ID of the Species the Agent belongs to.
     species_id: usize = undefined,
-    /// The age of species to whom individual belongs at time of recording
+    /// The age of the Agent's Species when the record was made.
     species_age: usize = undefined,
 
+    /// Allocates an AgentRecord with undefined values. The caller owns it.
     pub fn init(allocator: std.mem.Allocator) !*AgentRecord {
         const self = try allocator.create(AgentRecord);
         self.* = .{};
         return self;
     }
 
-    pub fn deinit(self: *AgentRecord, allocator: std.mem.Allocator) void {
+    /// Frees the AgentRecord.
+    pub fn deinit(self: *const AgentRecord, allocator: std.mem.Allocator) void {
         allocator.destroy(self);
     }
 };
@@ -41,13 +43,14 @@ fn readIntLittleAny(stream: anytype, comptime T: type) !T {
     return @as(T, @truncate(try stream.readIntLittle(BiggerInt)));
 }
 
-/// Record storage for the maze Agent
+/// The records of the maze agents evaluated in a trial, and the path of the agent that solved the maze.
 pub const RecordStore = struct {
-    /// list of the Agent's records
+    /// The records of the evaluated agents, owned by the RecordStore.
     records: std.ArrayList(*AgentRecord),
-    /// list of the solver Agent's path points
+    /// The points of the solver agent's path, owned by the RecordStore.
     solver_path_points: std.ArrayList(*Point),
 
+    /// Allocates an empty RecordStore. The caller owns it.
     pub fn init(allocator: std.mem.Allocator) !*RecordStore {
         const self = try allocator.create(RecordStore);
         self.* = .{
@@ -57,6 +60,7 @@ pub const RecordStore = struct {
         return self;
     }
 
+    /// Frees every record and path point, the lists and the RecordStore itself.
     pub fn deinit(self: *RecordStore, allocator: std.mem.Allocator) void {
         for (self.records.items) |item| {
             item.deinit(allocator);
@@ -69,6 +73,8 @@ pub const RecordStore = struct {
         allocator.destroy(self);
     }
 
+    /// Writes the records, then the solver path points, to `writer` in a little-endian binary format: each list starts
+    /// with its length as a u64, and each value is written as 8 bytes (1 byte for `got_exit`).
     pub fn write(self: *RecordStore, writer: *std.Io.Writer) !void {
         // write records
         try writer.writeInt(u64, self.records.items.len, .little);
@@ -91,6 +97,7 @@ pub const RecordStore = struct {
         }
     }
 
+    /// Reads a RecordStore written by `write` from `reader`. The caller owns it.
     pub fn read(allocator: std.mem.Allocator, reader: *std.Io.Reader) !*RecordStore {
         const new_store = try allocator.create(RecordStore);
 
@@ -128,7 +135,7 @@ pub const RecordStore = struct {
     }
 };
 
-test "RecordStore write" {
+test "RecordStore write then read" {
     const allocator = std.testing.allocator;
     var rs = try RecordStore.init(allocator);
     defer rs.deinit(allocator);

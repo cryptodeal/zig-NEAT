@@ -1,5 +1,6 @@
 const std = @import("std");
 
+/// Builds the example executable, with a `run` step that runs it and a `test` step that runs its tests.
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});

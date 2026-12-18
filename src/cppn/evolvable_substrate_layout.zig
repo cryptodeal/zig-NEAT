@@ -1,4 +1,5 @@
 const std = @import("std");
+const neat_log = @import("../log.zig");
 
 const NodeNeuronType = @import("../network/root.zig").NodeNeuronType;
 const PointFMap = @import("quad_tree.zig").PointFMap;
@@ -7,17 +8,26 @@ const PointF = @import("quad_tree.zig").PointF;
 /// The standard EvolvableSubstrateLayout interface.
 pub const EvolvableSubstrateLayout = struct {
     const Self = @This();
-    // The type erased pointer to the GenerationEvaluator implementation
+    /// The type erased pointer to the layout implementation.
     ptr: *anyopaque,
+    /// The layout implementation's functions.
     vtable: *const VTable,
 
+    /// The functions a layout implements; see the methods of `EvolvableSubstrateLayout` that call them.
     pub const VTable = struct {
-        nodePosition: *const fn (*anyopaque, std.mem.Allocator, usize, NodeNeuronType) anyerror!*PointF,
-        addHiddenNode: *const fn (*anyopaque, std.mem.Allocator, *PointF) anyerror!usize,
-        indexOfHidden: *const fn (*anyopaque, *PointF) anyerror!usize,
+        /// Returns the coordinates of the neuron with the given index and type.
+        nodePosition: *const fn (*anyopaque, allocator: std.mem.Allocator, index: usize, n_type: NodeNeuronType) anyerror!*PointF,
+        /// Adds a hidden node at the position and returns its index.
+        addHiddenNode: *const fn (*anyopaque, allocator: std.mem.Allocator, position: *PointF) anyerror!usize,
+        /// Returns the index of the hidden node at the position.
+        indexOfHidden: *const fn (*anyopaque, position: *PointF) anyerror!usize,
+        /// Returns the number of input neurons.
         inputCount: *const fn (*anyopaque) usize,
+        /// Returns the number of hidden neurons.
         hiddenCount: *const fn (*anyopaque) usize,
+        /// Returns the number of output neurons.
         outputCount: *const fn (*anyopaque) usize,
+        /// Frees the layout and all associated memory.
         deinit: *const fn (*anyopaque, allocator: std.mem.Allocator) void,
     };
 
@@ -52,7 +62,7 @@ pub const EvolvableSubstrateLayout = struct {
         return self.vtable.outputCount(self.ptr);
     }
 
-    /// Frees all associated memory from the underlying implementation.
+    /// Frees the layout implementation (calls its `deinit`).
     pub fn deinit(self: Self, allocator: std.mem.Allocator) void {
         return self.vtable.deinit(self.ptr, allocator);
     }
@@ -75,7 +85,7 @@ pub const EvolvableSubstrateLayout = struct {
                 return self.addHiddenNode(allocator, position);
             }
 
-            fn indexOfHidden(ctx: *anyopaque, position: *PointF) !usize {
+            fn indexOfHidden(ctx: *anyopaque, position: *const PointF) !usize {
                 const self: Ptr = @ptrCast(@alignCast(ctx));
                 return self.indexOfHidden(position);
             }
@@ -133,11 +143,11 @@ pub const MappedEvolvableSubstrateLayout = struct {
     /// Creates new instance with given input and output neurons count.
     pub fn init(allocator: std.mem.Allocator, in_count: usize, out_count: usize) !*MappedEvolvableSubstrateLayout {
         if (in_count == 0) {
-            std.log.debug("the number of input neurons can not be ZERO\n", .{});
+            neat_log.debug("the number of input neurons can not be ZERO\n", .{});
             return error.InvalidInputCount;
         }
         if (out_count == 0) {
-            std.log.debug("the number of output neurons can not be ZERO\n", .{});
+            neat_log.debug("the number of output neurons can not be ZERO\n", .{});
             return error.InvalidOutputCount;
         }
         const l = try allocator.create(MappedEvolvableSubstrateLayout);
@@ -152,7 +162,7 @@ pub const MappedEvolvableSubstrateLayout = struct {
         return l;
     }
 
-    /// Frees all associated memory.
+    /// Frees the hidden nodes, the map of their positions and the layout itself.
     pub fn deinit(self: *MappedEvolvableSubstrateLayout, allocator: std.mem.Allocator) void {
         self.h_nodes_map.deinit(allocator);
         for (self.h_nodes_list.items) |n| n.deinit(allocator);
@@ -161,14 +171,14 @@ pub const MappedEvolvableSubstrateLayout = struct {
     }
 
     /// Returns coordinates of the neuron with specified index [0; count) and type.
-    pub fn nodePosition(self: *MappedEvolvableSubstrateLayout, allocator: std.mem.Allocator, index: usize, n_type: NodeNeuronType) !*PointF {
+    pub fn nodePosition(self: *const MappedEvolvableSubstrateLayout, allocator: std.mem.Allocator, index: usize, n_type: NodeNeuronType) !*PointF {
         var y: f64 = 0;
         var delta: f64 = 0;
         var count: usize = 0;
 
         switch (n_type) {
             .bias => {
-                std.log.debug("the BIAS neurons is not supported by Evolvable Substrate\n", .{});
+                neat_log.debug("the BIAS neurons is not supported by Evolvable Substrate\n", .{});
                 return error.BiasNeuronsNotSupported;
             },
             .hidden => count = self.h_nodes_list.items.len,
@@ -185,7 +195,7 @@ pub const MappedEvolvableSubstrateLayout = struct {
         }
 
         if (index >= count) {
-            std.log.debug("neuron index is out of range\n", .{});
+            neat_log.debug("neuron index is out of range\n", .{});
             return error.NeuronIndexOutOfRange;
         } else if (n_type == .hidden) {
             // return stored hidden neuron position
@@ -211,43 +221,45 @@ pub const MappedEvolvableSubstrateLayout = struct {
             return index;
         };
 
-        std.log.debug("hidden node already exists at the position: {f}\n", .{position});
+        neat_log.debug("hidden node already exists at the position: {f}\n", .{position});
         return error.HiddenNodeAlreadyExists;
     }
 
     /// Returns index of hidden node at specified position or error if not found.
-    pub fn indexOfHidden(self: *MappedEvolvableSubstrateLayout, position: *PointF) !usize {
+    pub fn indexOfHidden(self: *const MappedEvolvableSubstrateLayout, position: *const PointF) !usize {
         return self.h_nodes_map.get(position.*) orelse error.HiddenNodeNotFound;
     }
 
     /// Returns number of BIAS neurons in the layout.
-    pub fn bias_count(_: *MappedEvolvableSubstrateLayout) usize {
+    pub fn bias_count(_: *const MappedEvolvableSubstrateLayout) usize {
         // No BIAS nodes
         return 0;
     }
 
     /// Returns number of INPUT neurons in the layout.
-    pub fn inputCount(self: *MappedEvolvableSubstrateLayout) usize {
+    pub fn inputCount(self: *const MappedEvolvableSubstrateLayout) usize {
         return self.in_count;
     }
 
     /// Returns number of HIDDEN neurons in the layout.
-    pub fn hiddenCount(self: *MappedEvolvableSubstrateLayout) usize {
+    pub fn hiddenCount(self: *const MappedEvolvableSubstrateLayout) usize {
         return self.h_nodes_list.items.len;
     }
 
     /// Returns number of OUTPUT neurons in the layout.
-    pub fn outputCount(self: *MappedEvolvableSubstrateLayout) usize {
+    pub fn outputCount(self: *const MappedEvolvableSubstrateLayout) usize {
         return self.out_count;
     }
 
-    /// Formats MappedEvolvableSubstrateLayout for printing to writer.
+    /// Writes the number of input, hidden and output neurons of the layout.
     pub fn format(self: MappedEvolvableSubstrateLayout, writer: *std.Io.Writer) !void {
         try writer.print("MappedEvolvableSubstrateLayout:\n\tINPT: {d}\n\tHIDN: {d}\n\tOUTP: {d}", .{ self.inputCount(), self.hiddenCount(), self.outputCount() });
     }
 };
 
-pub fn checkNeuronLayoutPositions(allocator: std.mem.Allocator, positions: []f64, n_type: NodeNeuronType, layout: EvolvableSubstrateLayout) !void {
+/// Checks that the layout's neurons of type `n_type` are at `positions`, given as X and Y coordinates for each neuron
+/// in index order (a test helper).
+pub fn checkNeuronLayoutPositions(allocator: std.mem.Allocator, positions: []const f64, n_type: NodeNeuronType, layout: EvolvableSubstrateLayout) !void {
     const count = positions.len / 2;
     var i: usize = 0;
     while (i < count) : (i += 1) {

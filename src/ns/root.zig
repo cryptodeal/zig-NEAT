@@ -1,17 +1,20 @@
 const std = @import("std");
 const novelty_item = @import("novelty_item.zig");
 
+/// The archive of novel items, scoring the novelty of individuals against it.
 pub const NoveltyArchive = @import("novelty_archive.zig").NoveltyArchive;
+/// The data of a novel item: its individual's fitness, novelty and behavior.
 pub const NoveltyItem = novelty_item.NoveltyItem;
+/// The distance between two novelty items.
 pub const ItemsDistance = novelty_item.ItemsDistance;
 
-/// How many nearest neighbors to consider for calculating novelty score?
+/// The default number of nearest neighbors used to compute a novelty score.
 pub const knn_novelty_score: usize = 15;
 
-/// The maximal allowed size for fittest items list
+/// The default maximal number of items in the fittest items list.
 pub const fittest_allowed_size: usize = 5;
 
-/// The minimal number of seed novelty items to start from
+/// The default minimal number of novelty items the archive starts from.
 pub const archive_seed_amount: usize = 1;
 
 /// NoveltyMetric is the type describing the function used to calculate
@@ -25,18 +28,18 @@ pub const NoveltyArchiveOptions = struct {
     knn_novelty_score: usize = knn_novelty_score,
     /// The maximal allowed size for fittest items list.
     fittest_allowed_size: usize = fittest_allowed_size,
-    /// The minimal number of seed novelty items to start from
+    /// The minimal number of novelty items the archive starts from.
     archive_seed_amount: usize = archive_seed_amount,
 
-    /// Initialize NoveltyArchiveOptions with default values.
+    /// Allocates new NoveltyArchiveOptions with the default values. The caller owns them.
     pub fn init(allocator: std.mem.Allocator) !*NoveltyArchiveOptions {
         const self = try allocator.create(NoveltyArchiveOptions);
         self.* = .{};
         return self;
     }
 
-    /// Frees all associated memory.
-    pub fn deinit(self: *NoveltyArchiveOptions, allocator: std.mem.Allocator) void {
+    /// Frees the NoveltyArchiveOptions.
+    pub fn deinit(self: *const NoveltyArchiveOptions, allocator: std.mem.Allocator) void {
         allocator.destroy(self);
     }
 };

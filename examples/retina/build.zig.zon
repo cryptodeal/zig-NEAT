@@ -1,6 +1,6 @@
 .{
     .name = .retina_example,
-    .version = "0.0.2",
+    .version = "0.1.0",
     .fingerprint = 0x3e0371fbcc93f86f,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{

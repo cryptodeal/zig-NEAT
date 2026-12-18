@@ -2,8 +2,7 @@ const std = @import("std");
 const store = @import("maze_data_store.zig");
 const maze_env = @import("environment.zig");
 const zig_neat = @import("zigNEAT");
-
-// const NeatLogger = zig_neat.NeatLogger;
+const neat_log = zig_neat.log;
 
 const RecordStore = store.RecordStore;
 const AgentRecord = store.AgentRecord;
@@ -11,27 +10,31 @@ const Environment = maze_env.Environment;
 const Point = maze_env.Point;
 const Options = zig_neat.Options;
 const Organism = zig_neat.genetics.Organism;
+const Population = zig_neat.genetics.Population;
+const Generation = zig_neat.experiment.Generation;
 const NoveltyArchive = zig_neat.ns.NoveltyArchive;
 const NoveltyItem = zig_neat.ns.NoveltyItem;
 
+/// The amount `adjustSpeciesNumber` moves the compatibility threshold by.
 pub const compatibility_threshold_step: f64 = 0.1;
+/// The lowest compatibility threshold `adjustSpeciesNumber` sets.
 pub const compatibility_threshold_min_value: f64 = 0.3;
 
-// var logger = NeatLogger{ .log_level = std.log.Level.info };
-
-/// The structure to hold maze simulator evaluation results
+/// The simulation results of a maze experiment trial: the records of the evaluated agents and the novelty archive.
 pub const MazeSimResults = struct {
-    /// The record store for evaluated agents
+    /// The records of the evaluated agents, owned by the results.
     records: *RecordStore,
 
-    /// The novelty archive
+    /// The novelty archive of the trial, owned by the results.
     archive: *NoveltyArchive,
 
-    /// the current trial
+    /// The id of the trial.
     trial_id: usize,
-    /// The evaluated individuals counter within current trial
+    /// The number of agents evaluated in the trial so far.
     individuals_counter: usize = 0,
 
+    /// Allocates the simulation results of a trial, taking ownership of `records` and `archive`. The caller owns the
+    /// result.
     pub fn init(allocator: std.mem.Allocator, records: *RecordStore, archive: *NoveltyArchive, trial_id: usize) !*MazeSimResults {
         const self = try allocator.create(MazeSimResults);
         self.* = .{
@@ -42,15 +45,16 @@ pub const MazeSimResults = struct {
         return self;
     }
 
-    pub fn deinit(self: *MazeSimResults, allocator: std.mem.Allocator) void {
+    /// Frees the record store, the novelty archive and the results themselves.
+    pub fn deinit(self: *const MazeSimResults, allocator: std.mem.Allocator) void {
         self.records.deinit(allocator);
         self.archive.deinit(allocator);
         allocator.destroy(self);
     }
 };
 
-/// calculates item-wise difference between two vectors (of floats)
-pub fn histDiff(comptime T: type, left: []T, right: []T) T {
+/// Returns the sum of the absolute differences between the items of `left` and `right`, which must be the same length.
+pub fn histDiff(comptime T: type, left: []const T, right: []const T) T {
     var diff_accum: T = 0;
     for (left, 0..) |_, i| {
         diff_accum += @abs(left[i] - right[i]);
@@ -58,22 +62,37 @@ pub fn histDiff(comptime T: type, left: []T, right: []T) T {
     return diff_accum / @as(T, @floatFromInt(left.len));
 }
 
+/// The result of one maze simulation.
 pub const MazeEvalResults = struct {
+    /// The novelty item with the agent's fitness and final position. The caller owns it.
     item: *NoveltyItem,
+    /// Whether the agent found the maze exit.
     exit_found: bool,
 };
 
+/// Runs the organism's agent in a copy of the maze environment for the environment's number of time steps, or until it
+/// finds the exit. Its fitness is how much closer to the exit it ended than it started, normalized to (0, 1]. When
+/// given, `record` gets the agent's fitness and final position, and `path_points` gets a copy of the agent's location
+/// after every step. Returns `error.NetworkDisconnected` if the network can't be activated.
 pub fn mazeSimulationEvaluate(allocator: std.mem.Allocator, env: *Environment, org: *Organism, record: ?*AgentRecord, path_points: ?*std.ArrayList(*Point)) !MazeEvalResults {
     var n_item = try NoveltyItem.init(allocator);
     errdefer n_item.deinit(allocator);
 
     // get Organism phenotype's network depth
-    const net_depth = try (try org.getPhenotype(allocator)).maxActivationDepthCapped(1); // The max depth of the network to be activated
-    std.log.debug("Network depth: {d} for organism: {d}\n", .{ net_depth, org.genotype.id });
-    // logger.debug("Network depth: {d} for organism: {d}\n", .{ net_depth, org.genotype.id }, @src());
+    const default_depth: i64 = 1;
+    const net_depth = (try org.getPhenotype(allocator)).maxActivationDepthCapped(default_depth) catch blk: { // The max depth of the network to be activated
+        neat_log.debug("Failed to estimate maximal depth of the network. Using default depth: {d}", .{default_depth});
+        neat_log.debug("Genome: {f}", .{org.genotype});
+        break :blk default_depth;
+    };
+    neat_log.debug("Network depth: {d} for organism: {d}\n", .{ net_depth, org.genotype.id });
     if (net_depth == 0) {
-        std.log.debug("ALERT: Network depth is ZERO for Genome: {f}", .{org.genotype});
-        // logger.debug("ALERT: Network depth is ZERO for Genome: {s}", .{org.genotype}, @src());
+        // No output has an incoming link (e.g. mutation disabled every link into the outputs), so the network can't be
+        // activated: `forwardSteps(0)` fails with `ErrZeroActivationStepsRequested`. goNEAT_NS lets that error
+        // abort the whole experiment; here the organism is reported as disconnected so the caller can score it as a
+        // failure and continue, as it does for `OutputIsNaN`.
+        neat_log.debug("ALERT: Network depth is ZERO for Genome: {f}", .{org.genotype});
+        return error.NetworkDisconnected;
     }
 
     // initialize maze simulation's environment specific to the provided organism - this will be a copy
@@ -100,8 +119,7 @@ pub fn mazeSimulationEvaluate(allocator: std.mem.Allocator, env: *Environment, o
     }
 
     if (org_env.exit_found) {
-        std.log.info("Maze solved in: {d} steps\n", .{steps});
-        // logger.info("Maze solved in: {d} steps\n", .{steps}, @src());
+        neat_log.info("Maze solved in: {d} steps\n", .{steps});
     }
 
     // calculate fitness of an organism as closeness to target
@@ -127,7 +145,9 @@ pub fn mazeSimulationEvaluate(allocator: std.mem.Allocator, env: *Environment, o
     return .{ .item = n_item, .exit_found = org_env.exit_found };
 }
 
-pub fn mazeSimulationInit(allocator: std.mem.Allocator, env: *Environment, org: *Organism, net_depth: i64) !*Environment {
+/// Returns a copy of the maze environment, with the organism's network relaxed on the agent's initial sensor inputs.
+/// The caller owns the copy.
+pub fn mazeSimulationInit(allocator: std.mem.Allocator, env: *const Environment, org: *Organism, net_depth: i64) !*Environment {
     var env_copy = try env.clone(allocator);
     errdefer env_copy.deinit(allocator);
 
@@ -147,8 +167,7 @@ pub fn mazeSimulationInit(allocator: std.mem.Allocator, env: *Environment, org: 
     // Use depth to ensure full relaxation
     _ = (try org.getPhenotype(allocator)).forwardSteps(allocator, net_depth) catch |err| {
         if (err != error.ErrNetExceededMaxActivationAttempts) {
-            std.log.err("Failed to activate network at call to `forwardSteps`", .{});
-            // logger.err("Failed to activate network at call to `forwardSteps`", .{}, @src());
+            neat_log.err("Failed to activate network at call to `forwardSteps`", .{});
             return err;
         }
     };
@@ -156,7 +175,9 @@ pub fn mazeSimulationInit(allocator: std.mem.Allocator, env: *Environment, org: 
     return env_copy;
 }
 
-/// executes a time step of the maze simulation evaluation within given Environment for provided Organism
+/// Performs one time step of the maze simulation for the organism: loads the agent's sensor values into its network,
+/// activates the network for `net_depth` steps, applies the outputs to the agent and updates the environment. Errors
+/// are logged and returned.
 pub fn mazeSimulationStep(allocator: std.mem.Allocator, env: *Environment, org: *Organism, net_depth: i64) !void {
     // get simulation parameters as inputs to organism's network
     const inputs = try env.getInputs(allocator);
@@ -166,28 +187,72 @@ pub fn mazeSimulationStep(allocator: std.mem.Allocator, env: *Environment, org: 
 
     _ = (try org.getPhenotype(allocator)).forwardSteps(allocator, net_depth) catch |err| {
         if (err != error.ErrNetExceededMaxActivationAttempts) {
-            std.log.err("Failed to activate network at call to `forwardSteps`", .{});
-            // logger.err("Failed to activate network at call to `forwardSteps`", .{}, @src());
+            neat_log.err("Failed to activate network at call to `forwardSteps`", .{});
             return err;
         }
     };
 
     // use the net's outputs to change heading and velocity of maze agent
     env.applyOutputs((try org.getPhenotype(allocator)).outputs[0].activation, (try org.getPhenotype(allocator)).outputs[1].activation) catch |err| {
-        std.log.err("Failed to apply outputs", .{});
-        // logger.err("Failed to apply outputs", .{}, @src());
+        neat_log.err("Failed to apply outputs", .{});
         return err;
     };
 
     // update the environment
     env.update() catch |err| {
-        std.log.err("Failed to update environment", .{});
-        // logger.err("Failed to update environment", .{}, @src());
+        neat_log.err("Failed to update environment", .{});
         return err;
     };
 }
 
-/// used to adjust species count by keeping it constant
+/// Returns true if the population should be dumped this generation: when the epoch is solved, every `print_every`
+/// generation, and at the last generation.
+pub fn shouldDumpPopulation(opts: *const Options, epoch: *const Generation) bool {
+    return epoch.solved or (opts.print_every > 0 and epoch.id % opts.print_every == 0) or epoch.id == opts.num_generations - 1;
+}
+
+/// Writes the population to the trial's output directory; the error is logged and returned.
+pub fn dumpPopulation(allocator: std.mem.Allocator, io: std.Io, out_dir: []const u8, pop: *Population, epoch: *const Generation) !void {
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    _ = zig_neat.experiment.writePopulationPlain(allocator, io, out_dir, pop, epoch, &path_buf) catch |err| {
+        neat_log.err("Failed to dump population, reason: {any}\n", .{err});
+        return err;
+    };
+}
+
+/// Logs the activation depth and paths of the epoch's winner, then writes its genome and its phenotype's Cytoscape JSON
+/// graph to the trial's output directory; errors are logged.
+pub fn dumpWinner(allocator: std.mem.Allocator, io: std.Io, rand: std.Random, genome_file: []const u8, out_dir: []const u8, epoch: *const Generation) void {
+    printWinnerActivationDepth(allocator, rand, epoch);
+    dumpWinnerGenome(allocator, io, genome_file, out_dir, epoch);
+}
+
+/// Logs the activation depth and paths of the epoch's winner; errors are logged.
+pub fn printWinnerActivationDepth(allocator: std.mem.Allocator, rand: std.Random, epoch: *const Generation) void {
+    zig_neat.experiment.printActivationDepth(allocator, rand, epoch.champion.?, true) catch |err| {
+        neat_log.err("Failed to print activation depth of the winner, reason: {any}\n", .{err});
+    };
+}
+
+/// Writes the genome of the epoch's winner and its phenotype's Cytoscape JSON graph to the trial's output directory;
+/// errors are logged.
+pub fn dumpWinnerGenome(allocator: std.mem.Allocator, io: std.Io, genome_file: []const u8, out_dir: []const u8, epoch: *const Generation) void {
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (zig_neat.experiment.writeGenomePlain(allocator, io, genome_file, out_dir, epoch.champion.?, epoch, &path_buf)) |path| {
+        neat_log.info("Generation #{d} winner's genome dumped to: {s}\n", .{ epoch.id, path });
+    } else |err| {
+        neat_log.err("Failed to dump winner organism's genome, reason: {any}\n", .{err});
+    }
+    // the winner's phenotype as a Cytoscape JSON graph
+    if (zig_neat.experiment.writeGenomeCytoscapeJson(allocator, io, genome_file, out_dir, epoch.champion.?, epoch, &path_buf)) |path| {
+        neat_log.info("Generation #{d} winner's phenome Cytoscape JSON graph dumped to: {s}\n", .{ epoch.id, path });
+    } else |err| {
+        neat_log.err("Failed to dump winner organism's phenome Cytoscape JSON graph, reason: {any}\n", .{err});
+    }
+}
+
+/// Every `adjust_frequency` epochs, lowers the compatibility threshold if there are fewer species than
+/// `number_species_target` and raises it if there are more, keeping it at or above `compatibility_threshold_min_value`.
 pub fn adjustSpeciesNumber(species_count: usize, epoch_id: usize, adjust_frequency: usize, number_species_target: usize, options: *Options) !void {
     if (try std.math.mod(usize, epoch_id, adjust_frequency) == 0) {
         if (species_count < number_species_target) {

@@ -32,7 +32,9 @@ pub const Innovation = struct {
     /// The type of innovation.
     innovation_type: InnovationType,
 
-    /// Initializes a new Innovation for a Node.
+    /// Allocates a new Innovation for a node added on the link from `in_node_id` to `out_node_id`: the new node's id,
+    /// the innovation numbers of its incoming and outgoing links, and the innovation number of the split link. The
+    /// caller owns it.
     pub fn initForNode(allocator: std.mem.Allocator, in_node_id: i64, out_node_id: i64, innovation_num_1: i64, innovation_num_2: i64, new_node_id: i64, old_innovation_num: i64) !*Innovation {
         const self = try allocator.create(Innovation);
         self.* = .{
@@ -47,7 +49,8 @@ pub const Innovation = struct {
         return self;
     }
 
-    /// Initializes a new Innovation for a Link.
+    /// Allocates a new non-recurrent Innovation for a link from `in_node_id` to `out_node_id`, with its innovation
+    /// number, weight and trait id. The caller owns it.
     pub fn initForLink(allocator: std.mem.Allocator, in_node_id: i64, out_node_id: i64, innovation_num: i64, weight: f64, trait_id: usize) !*Innovation {
         const self = try allocator.create(Innovation);
         self.* = .{
@@ -61,7 +64,7 @@ pub const Innovation = struct {
         return self;
     }
 
-    /// Initializes a new Innovation for a Recurrent Link.
+    /// Allocates a new Innovation for a link like `initForLink`, recurrent if `recur` is true. The caller owns it.
     pub fn initForRecurrentLink(allocator: std.mem.Allocator, in_node_id: i64, out_node_id: i64, innovation_num: i64, weight: f64, trait_id: usize, recur: bool) !*Innovation {
         const self = try allocator.create(Innovation);
         self.* = .{
@@ -76,8 +79,8 @@ pub const Innovation = struct {
         return self;
     }
 
-    /// Frees all associated memory.
-    pub fn deinit(self: *Innovation, allocator: std.mem.Allocator) void {
+    /// Frees the Innovation.
+    pub fn deinit(self: *const Innovation, allocator: std.mem.Allocator) void {
         allocator.destroy(self);
     }
 };

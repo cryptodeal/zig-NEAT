@@ -42,7 +42,9 @@
   "hyperneat_ctx": {
     "link_threshold": 0.2,
     "weight_range": 3,
-    "substrate_activator": "sigmoid_steepened"
+    "leo_enabled": true,
+    "substrate_activator": "sigmoid_steepened",
+    "output_activator": "sigmoid_plain"
   },
   "es_hyperneat_ctx": {
     "initial_depth": 3,
@@ -50,6 +52,8 @@
     "division_threshold": 0.01,
     "variance_threshold": 0.03,
     "banding_threshold": 0.3,
+    "width": 2.0,
+    "height": 1.5,
     "es_iterations": 1
   }
 }

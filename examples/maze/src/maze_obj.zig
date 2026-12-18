@@ -1,5 +1,6 @@
 const std = @import("std");
 const zig_neat = @import("zigNEAT");
+const neat_log = zig_neat.log;
 const common = @import("common.zig");
 const env = @import("environment.zig");
 const stores = @import("maze_data_store.zig");
@@ -8,10 +9,12 @@ const ns = @import("maze_ns.zig");
 const archive_thresh = ns.archive_thresh;
 const novelty_metric = ns.novelty_metric;
 const getWritableFile = zig_neat.utils.getWritableFile;
-// const NeatLogger = zig_neat.NeatLogger;
 const histDiff = common.histDiff;
 const mazeSimulationEvaluate = common.mazeSimulationEvaluate;
 const adjustSpeciesNumber = common.adjustSpeciesNumber;
+const shouldDumpPopulation = common.shouldDumpPopulation;
+const dumpPopulation = common.dumpPopulation;
+const dumpWinner = common.dumpWinner;
 const Environment = env.Environment;
 const Point = env.Point;
 const MazeSimResults = common.MazeSimResults;
@@ -28,56 +31,56 @@ const createOutDirForTrial = zig_neat.experiment.createOutDirForTrial;
 
 const Options = zig_neat.Options;
 
-// var logger = NeatLogger{ .log_level = std.log.Level.info };
-
+/// Evaluates maze solving agents by the objective fitness: how close each agent ends to the maze exit. Also a
+/// `TrialRunObserver`, which sets up and stores the records of each trial.
 pub const MazeObjectiveEvaluator = struct {
-    /// the output path to store execution results
+    /// The output path to store execution results.
     output_path: []const u8,
-    /// maze seed environment
+    /// The maze environment each agent is simulated in a copy of.
     maze_env: *Environment,
-    /// the target number of species to be maintained
+    /// The target number of species to be maintained.
     num_species_target: usize,
-    /// the species compatibility threshold adjustment frequency
+    /// The number of epochs between adjustments of the species compatibility threshold.
     compat_adjust_freq: usize,
 
+    /// The simulation results of the current trial, set by `trialRunStarted`.
     trial_sim: *MazeSimResults = undefined,
 
+    /// Creates the novelty archive and record store of the trial's simulation results. Errors are logged.
     pub fn trialRunStarted(self: *MazeObjectiveEvaluator, allocator: std.mem.Allocator, _: std.Io, trial: *Trial) void {
         const opts = NoveltyArchiveOptions.init(allocator) catch |err| {
-            std.log.err("Failed to initialize novelty archive options: {any}", .{err});
-            // logger.err("Failed to initialize novelty archive options: {any}", .{err}, @src());
+            neat_log.err("Failed to initialize novelty archive options: {any}", .{err});
             return;
         };
         const record_store = RecordStore.init(allocator) catch |err| {
-            std.log.err("Failed to initialize novelty archive options: {any}", .{err});
-            // logger.err("Failed to initialize novelty archive options: {any}", .{err}, @src());
+            neat_log.err("Failed to initialize novelty archive options: {any}", .{err});
             return;
         };
         const archive = NoveltyArchive.init(allocator, archive_thresh, novelty_metric, opts) catch |err| {
-            std.log.err("Failed to initialize novelty archive options: {any}", .{err});
-            // logger.err("Failed to initialize novelty archive options: {any}", .{err}, @src());
+            neat_log.err("Failed to initialize novelty archive options: {any}", .{err});
             return;
         };
         self.trial_sim = MazeSimResults.init(allocator, record_store, archive, @as(usize, @intCast(trial.id))) catch |err| {
-            std.log.err("Failed to initialize novelty archive options: {any}", .{err});
-            // logger.err("Failed to initialize novelty archive options: {any}", .{err}, @src());
+            neat_log.err("Failed to initialize novelty archive options: {any}", .{err});
             return;
         };
     }
 
-    pub fn trialRunFinished(self: *MazeObjectiveEvaluator, allocator: std.mem.Allocator, io: std.Io, _: *Trial) void {
+    /// Writes the trial's agent records and fittest archive points to its output directory, then frees its simulation
+    /// results. Errors are logged.
+    pub fn trialRunFinished(self: *const MazeObjectiveEvaluator, allocator: std.mem.Allocator, io: std.Io, _: *const Trial) void {
         // the last epoch executed
         self.storeRecorded(io) catch |err| {
-            std.log.err("Failed to store recorded data: {any}", .{err});
-            // logger.err("Failed to store recorded data: {any}", .{err}, @src());
+            neat_log.err("Failed to store recorded data: {any}", .{err});
             return;
         };
         self.trial_sim.deinit(allocator);
     }
 
-    pub fn epochEvaluated(_: *MazeObjectiveEvaluator, _: *Trial, _: *Generation) void {}
+    /// Does nothing.
+    pub fn epochEvaluated(_: *const MazeObjectiveEvaluator, _: *const Trial, _: *const Generation) void {}
 
-    fn storeRecorded(self: *MazeObjectiveEvaluator, io: std.Io) !void {
+    fn storeRecorded(self: *const MazeObjectiveEvaluator, io: std.Io) !void {
         // store recorded agents' performance
         var buf: [512]u8 = undefined;
         var path: std.ArrayListUnmanaged(u8) = .initBuffer(&buf);
@@ -92,10 +95,13 @@ pub const MazeObjectiveEvaluator = struct {
 
         // print novelty points with maximal fitness
         path.printAssumeCapacity("{s}/{d}/fittest_archive_points.json", .{ self.output_path, self.trial_sim.trial_id });
-        try self.trial_sim.archive.dumpFittest(io, path.items);
+        try NoveltyArchive.json.writeFittestFile(self.trial_sim.archive, io, path.items);
     }
 
-    pub fn generationEvaluate(self: *MazeObjectiveEvaluator, allocator: std.mem.Allocator, _: std.Io, _: std.Random, opts: *Options, pop: *Population, epoch: *Generation) !void {
+    /// Evaluates every organism of the population in the maze, records the best one that found the exit as the epoch's
+    /// champion, fills the epoch's statistics and dumps the population and the winner when due. If the epoch isn't
+    /// solved and isn't the last, the compatibility threshold is adjusted toward the species target.
+    pub fn generationEvaluate(self: *MazeObjectiveEvaluator, allocator: std.mem.Allocator, io: std.Io, rand: std.Random, opts: *Options, pop: *Population, epoch: *Generation) !void {
         // Evaluate each organism on a test
         for (pop.organisms.items) |org| {
             const res = try self.orgEval(allocator, org, epoch);
@@ -111,25 +117,24 @@ pub const MazeObjectiveEvaluator = struct {
         // Fill statistics about current epoch
         try epoch.fillPopulationStatistics(allocator, pop);
 
-        // TODO: Only print to file every print_every generation
+        // Only print to file every print_every generation
+        if (shouldDumpPopulation(opts, epoch)) try dumpPopulation(allocator, io, self.output_path, pop, epoch);
 
         if (epoch.solved) {
-            var org: *Organism = epoch.champion.?;
-            std.log.debug("Winner organism fitness: {d}\n", .{org.fitness});
-            const depth = try (try org.getPhenotype(allocator)).maxActivationDepthCapped(0);
-            std.log.debug("Activation depth of the winner: {d}\n", .{depth});
+            // print winner organism and dump its genome
+            dumpWinner(allocator, io, rand, "maze_obj_winner", self.output_path, epoch);
         } else if (epoch.id < opts.num_generations - 1) {
             const species_count = pop.species.items.len;
 
             // adjust species count by keeping it constant
             try adjustSpeciesNumber(species_count, epoch.id, self.compat_adjust_freq, self.num_species_target, opts);
-            std.log.info("{d} species -> {d} organisms [compatibility threshold: {d:.1}, target: {d}]", .{ species_count, pop.organisms.items.len, opts.compat_threshold, self.num_species_target });
-            // logger.info("{d} species -> {d} organisms [compatibility threshold: {d:.1}, target: {d}]", .{ species_count, pop.organisms.items.len, opts.compat_threshold, self.num_species_target }, @src());
+            neat_log.info("{d} species -> {d} organisms [compatibility threshold: {d:.1}, target: {d}]", .{ species_count, pop.organisms.items.len, opts.compat_threshold, self.num_species_target });
         }
     }
 
-    /// Evaluates individual organism against maze environment and returns true if organism was able to solve maze by navigating to exit
-    fn orgEval(self: *MazeObjectiveEvaluator, allocator: std.mem.Allocator, org: *Organism, epoch: *Generation) !bool {
+    /// Simulates the organism in the maze and records its result; its fitness is how close it ended to the exit.
+    /// Returns true if it found the exit.
+    fn orgEval(self: *MazeObjectiveEvaluator, allocator: std.mem.Allocator, org: *Organism, epoch: *const Generation) !bool {
         // create record to store simulation results for organism
         var record = try AgentRecord.init(allocator);
         errdefer record.deinit(allocator);
@@ -140,7 +145,9 @@ pub const MazeObjectiveEvaluator = struct {
 
         // evaluate individual organism and get novelty point holding simulation results
         const eval_res = mazeSimulationEvaluate(allocator, self.maze_env, org, record, null) catch |err| {
-            if (err == error.OutputIsNaN) {
+            if (err == error.OutputIsNaN or err == error.NetworkDisconnected) {
+                // corrupted genome, but OK to continue evolutionary process
+                record.deinit(allocator);
                 return false;
             }
             return err;

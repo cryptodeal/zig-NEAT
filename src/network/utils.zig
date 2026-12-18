@@ -25,8 +25,7 @@ pub fn printAllActivationDepthPaths(allocator: std.mem.Allocator, rand: std.Rand
     }
 }
 
-/// Port of goNEAT's `NNode.printDepthPaths`: walks back from `node` to the sensors and prints each
-/// path found, from sensor to output.
+/// Walks back from `node` to the sensors and prints each path found, from sensor to output.
 fn printDepthPaths(node: *NNode, path: []i64, path_index: *usize, writer: *std.Io.Writer) !void {
     // mark the current node and store it in path
     node.visited = true;
@@ -62,9 +61,7 @@ fn printDepthPaths(node: *NNode, path: []i64, path_index: *usize, writer: *std.I
 
 /// Prints the given paths into the specified writer, one path per line.
 pub fn printPath(writer: *std.Io.Writer, paths: ?std.ArrayList(std.ArrayList(*NetworkGraphNode))) !void {
-    if (paths == null) {
-        return error.PathsAreEmpty;
-    }
+    if (paths == null) return error.PathsAreEmpty;
     for (paths.?.items) |p| {
         const l = p.items.len;
         for (p.items, 0..) |n, i| {
@@ -132,7 +129,7 @@ test "printAllActivationDepthPaths plain write error" {
 
 fn inputToOutputPaths(allocator: std.mem.Allocator, net: *Network) !*@TypeOf(net.graph).AllShortestPaths {
     var prng = std.Random.DefaultPrng.init(std.testing.random_seed);
-    return net.graph.johnsonAllPaths(allocator, prng.random());
+    return (try net.getGraph(allocator)).johnsonAllPaths(allocator, prng.random());
 }
 
 test "printPath" {

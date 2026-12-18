@@ -1,5 +1,6 @@
 const std = @import("std");
 const zig_neat = @import("zigNEAT");
+const neat_log = zig_neat.log;
 
 const Genome = zig_neat.genetics.Genome;
 const Network = zig_neat.network.Network;
@@ -11,7 +12,7 @@ const genome_simple_path = "data/genome_simple";
 /// Reads a genome from the given file and builds its network.
 /// The returned genome owns the network (`genome.phenotype`).
 fn buildNetworkFromGenome(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !struct { genome: *Genome, net: *Network } {
-    var genome = try Genome.readFromFile(allocator, io, path);
+    var genome = try Genome.neat.readFile(allocator, io, path);
     errdefer genome.deinit(allocator);
     const net = try genome.genesis(allocator, 0);
     return .{ .genome = genome, .net = net };
@@ -24,6 +25,8 @@ fn logNetworkActivationPath(allocator: std.mem.Allocator, rand: std.Random, net:
     return aw.toOwnedSlice();
 }
 
+/// Builds the networks of the simple and complex test genomes and logs the maximal activation depth and the activation
+/// paths of each.
 pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
     var prng = std.Random.DefaultPrng.init(0);
@@ -33,7 +36,7 @@ pub fn main(init: std.process.Init) !void {
         const paths = try logNetworkActivationPath(allocator, prng.random(), built.net);
         defer allocator.free(paths);
         const depth = try built.net.maxActivationDepth(allocator, prng.random());
-        std.log.info("{s}: max activation depth {d}, activation paths:\n{s}", .{ path, depth, paths });
+        neat_log.info("{s}: max activation depth {d}, activation paths:\n{s}", .{ path, depth, paths });
     }
 }
 
@@ -45,7 +48,7 @@ test "Network maxActivationDepth from genome" {
     var prng = std.Random.DefaultPrng.init(std.testing.random_seed);
     const paths = try logNetworkActivationPath(allocator, prng.random(), built.net);
     defer allocator.free(paths);
-    std.log.debug("{s}", .{paths});
+    neat_log.debug("{s}", .{paths});
 
     const depth = try built.net.maxActivationDepth(allocator, prng.random());
     try std.testing.expectEqual(@as(i64, 9), depth);
